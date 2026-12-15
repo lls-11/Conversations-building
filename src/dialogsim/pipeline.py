@@ -70,6 +70,8 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
     turns: list[Turn] = [t.model_copy(deep=True) for t in (prefix or [])]
     summary, summarized_upto = "", 0
 
+    if client.prior_facts and not turns:   # 不是第一次咨询：咨询师的笔记里有前几次谈过的内容
+        couns.notes = [f"前几次会谈里对方谈过：{f.content}" for f in client.prior_facts]
     if turns:  # 从断点恢复
         director.resume_from(turns)
         last_c = next((t for t in reversed(turns) if t.speaker == "client"), None)

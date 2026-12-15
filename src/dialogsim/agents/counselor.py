@@ -107,6 +107,9 @@ class CounselorAgent:
         mine = [t.text for t in mine_turns]
         last_client = next((t.text for t in reversed(turns) if t.speaker == "client"), "")
         client_asked = bool(turns) and turns[-1].speaker == "client" and client_asked_something(last_client)
+        # 对方只是用不确定的语气回答了你的问题（「八月份？」），不是在问你（子 agent 试跑反馈）
+        if client_asked and mine_turns and _is_question(mine_turns[-1].text) and len(re.sub(r"[\s…。，？?！!]", "", last_client)) <= 8:
+            client_asked = False
         # 对方连着两轮都在问，而你上一轮没回答：这一轮必须回答（v4 实测：接线员二十多轮不回答「匿不匿名」）
         prev_client = [t.text for t in turns if t.speaker == "client"][-2:-1]
         must_answer = client_asked and bool(prev_client) and client_asked_something(prev_client[0]) and \

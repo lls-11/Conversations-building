@@ -597,3 +597,37 @@ def test_v6_personal_question_and_risk_screen():
         assert "不想活" not in d.counselor_note(12, {"ideation": "未评估"}, low)   # 只提示一次
         assert "不想活" not in Director(sk, random.Random(seed)).counselor_note(10, {"ideation": "已问-无"}, low) or True
     assert 20 <= hits <= 38
+
+
+def test_v6_prior_sessions_and_crisis_risk_prompt(tmp_path, pool, kb):
+    from dialogsim.agents.director import Director
+    # 第 N 次咨询：表层事实已"提过"，咨询师笔记里有
+    for seed in range(1, 60):
+        sk = sample_case("counseling_session", random.Random(seed), "x", seed)
+        if sk.session.session_index != "1":
+            break
+    run_case("x", seed, pool, kb, tmp_path, RunConfig(scenario="counseling_session", fidelity=False))
+    from dialogsim.agents import ClientAgent
+    from dialogsim.schema import Persona
+    persona = Persona.model_validate_json((tmp_path / "personas" / "x.json").read_text(encoding="utf-8"))
+    persona.skeleton.session.session_index = "3"
+    ag = ClientAgent(persona, pool, kb, {}, random.Random(0))
+    surface = {f.id for f in persona.facts if f.layer == "surface"}
+    assert surface <= {f.id for f in ag.prior_facts} and all(ag.mentions[i] == 1 for i in surface)
+    persona.skeleton.session.session_index = "1"
+    assert ClientAgent(persona, pool, kb, {}, random.Random(0)).prior_facts == []
+    # 危机热线：过了 30% 还没问自杀想法，提示接线员（多数情况下）
+    hits = 0
+    for s in range(40):
+        sk = sample_case("crisis_hotline", random.Random(5), "x", 5)
+        sk.session.events = []
+        d = Director(sk, random.Random(s))
+        d.client_turns = int(sk.session.target_client_turns * 0.4)
+        note = d.counselor_note(10, {"ideation": "未评估"}, Turn(idx=9, speaker="client", text="嗯", meta={}))
+        hits += "不想活" in note
+    assert hits >= 30
+
+
+def test_v6_uncertain_answer_is_not_a_question():
+    from dialogsim.agents.counselor import client_asked_something, _is_question
+    assert client_asked_something("八月份？") and _is_question("那个二面是什么时候？")

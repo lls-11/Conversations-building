@@ -186,10 +186,16 @@ class Director:
     def _needs_risk_screen(self, risk: dict | None, last: Turn | None) -> bool:
         """普通咨询里来访者显出明显低落而风险还没问过：多数咨询师会筛查一下（子 agent 试跑：整场 9 项全是"未评估"）。
         只提示一次，且按概率——真实咨询师也有漏问的。"""
-        if self.sk.scenario == "crisis_hotline" or self.closing or self.screen_prompted or last is None or last.speaker != "client":
+        if self.closing or self.screen_prompted or last is None or last.speaker != "client":
             return False
         if str((risk or {}).get("ideation", "未评估")) not in ("未评估", ""):
             return False
+        if self.sk.scenario == "crisis_hotline":
+            # 危机热线：按培训几乎每通电话都要问自杀想法（Claude 评审：来电者夜里在外面哭，接线员整通没问）
+            if self._progress(self.client_turns) < 0.3:
+                return False
+            self.screen_prompted = True
+            return self.rng.random() < 0.9
         st = last.meta.get("state") or {}
 
         def num(k):

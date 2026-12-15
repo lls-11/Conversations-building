@@ -51,6 +51,15 @@ class ClientAgent:
         self.state.update({k: v for k, v in (persona.opening_state or {}).items() if v is not None})
         self.disclosed: list[str] = []
         self.mentions: dict[str, int] = {}     # 每条事实被提到过几次：用于"先暗示、再说一部分、最后才说清楚"
+        # 不是第一次咨询：表层事实（和一部分中层事实）在之前几次已经谈过——双方都知道，不该像初次见面一样从头介绍
+        # （Claude 评审：来访者说"都来第三回了"，整场却像初次会谈）
+        self.prior_facts = []
+        sk0 = persona.skeleton
+        if sk0.scenario != "crisis_hotline" and str(sk0.session.session_index) not in ("", "1"):
+            self.prior_facts = [f for f in persona.facts if f.layer == "surface" or (f.layer == "middle" and rng.random() < 0.4)]
+            for f in self.prior_facts:
+                self.mentions[f.id] = 1
+                self.disclosed.append(f.id)
         d = sk.demographics
         self.basics = f"{d.age}岁，{d.gender}，{d.region}{d.urbanicity}，{d.education}，{d.occupation}，{d.marital}，{d.living}"
         self.scene_short = (f"给心理危机热线打{MODALITY_NAME.get(sk.modality, '')}" if sk.scenario == "crisis_hotline"
@@ -106,6 +115,9 @@ class ClientAgent:
 
     def step(self, turns: list[Turn], summary: str, director_note: str, scene: str) -> tuple[str, dict]:
         sk = self.p.skeleton
+        if self.prior_facts and not any(t.speaker == "client" for t in turns):
+            director_note = (director_note + f"\n这是你第 {sk.session.session_index} 次来。之前几次已经跟对方谈过："
+                             + "；".join(f.content for f in self.prior_facts) + "。对方都知道，不用从头介绍，提到时可以直接说。").strip()
         # 1) 怎么接对方上一句：代码按风格和信任度抽（LLM 自己选永远是"认真回答"）
         uptake = None
         last = turns[-1] if turns else None
