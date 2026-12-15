@@ -15,7 +15,7 @@
 7. behavior_rules 是否可执行、是否覆盖了对共情/建议/追问/沉默/直接问自杀/套话的反应？
 
 ## 输出
-只输出 JSON：
+只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
 {"issues": ["发现的问题（具体）"],
  "patches": {"self_narrative": "（需要时给出替换后的完整内容，不需要改的键不要出现）", "behavior_rules": [], "idiolect": {}, "facts": [], "never_says": []}}
 没有问题时 issues 为空数组、patches 为空对象。

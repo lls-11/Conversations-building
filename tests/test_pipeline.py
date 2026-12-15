@@ -169,3 +169,11 @@ def test_calibrate_and_blind_test(tmp_path, pool, kb):
             w.writerow(["A", r["item_id"], r["source"], 90, "测试"])
     res = score_blind_test(out / "answer_key.csv", [ratings])
     assert res["accuracy"] == 1.0 and res["auc"] == 1.0
+
+
+def test_extract_json_unescaped_inner_quotes():
+    """推理模型常在中文字符串里直接写英文双引号，必须能解析。"""
+    raw = '{"core": "他相信"我必须做到最好"才行", "list": ["当"被批评"时退缩", "b"]}'
+    d = extract_json(raw)
+    assert d["core"] == "他相信“我必须做到最好”才行"
+    assert d["list"][1] == "b"

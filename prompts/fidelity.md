@@ -19,5 +19,5 @@
 5. 咨询师的水平、习惯是否符合画像？是否出现"未卜先知"（提到或精准猜到对方尚未说出的信息）？
 6. 情绪轨迹是否过于线性、转折是否过快？
 
-只输出 JSON：
+只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
 {"score": 1-5, "flags": [{"turn_ids": [], "tell_id": "T4xx 或 NEW", "level": "L4", "scope": "local|trajectory", "evidence": "", "fix_hint": ""}], "notes": ""}

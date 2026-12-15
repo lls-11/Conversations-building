@@ -35,5 +35,5 @@
 7. content_notes：要表达的意思要点。
 8. close_now：是否开始结束会谈。
 
-只输出 JSON：
+只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
 {"noticed": "", "missed": "", "notes_update": "", "risk_checklist": {}, "intent": "", "length": "", "content_notes": "", "close_now": false}

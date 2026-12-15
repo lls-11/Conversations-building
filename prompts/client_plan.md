@@ -40,5 +40,5 @@
 7. content_notes：这一轮他想表达的意思（外行话写要点，不写台词）。不要让他总结自己、领悟、或说出心理学因果。
 8. wants_to_end：他此刻是否想结束这次通话/会谈。
 
-只输出 JSON：
+只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
 {"perception": "", "state": {"affect": "", "intensity": 0, "trust": 0, "openness": 0, "hopelessness": 0, "ideation": 0, "arousal": 0, "wish_to_end": 0}, "action": "", "reveal_fact_ids": [], "explicitness": "", "length": "", "content_notes": "", "wants_to_end": false}

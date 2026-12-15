@@ -69,8 +69,52 @@ def extract_json(text: str) -> Any:
     try:
         return json.loads(t)
     except json.JSONDecodeError:
-        t2 = re.sub(r",\s*([}\]])", r"\1", t)
+        pass
+    t2 = re.sub(r",\s*([}\]])", r"\1", t)
+    try:
         return json.loads(t2)
+    except json.JSONDecodeError:
+        return json.loads(_escape_inner_quotes(t2))
+
+
+def _escape_inner_quotes(t: str) -> str:
+    """修复中文输出里常见的问题：字符串内部出现未转义的英文双引号（如 "我应该"……"）、裸换行。
+
+    规则：在字符串内部遇到 "，如果它后面（跳过空白）紧跟 , : } ] 或文本结束，就当作字符串结束；
+    否则当作字符串内容，替换成中文引号。
+    """
+    out, in_str, i, n = [], False, 0, len(t)
+    open_inner = True
+    while i < n:
+        ch = t[i]
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(t[i : i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and t[j] in " \t\r\n":
+                j += 1
+            if j >= n or t[j] in ",:}]":
+                out.append(ch)
+                in_str = False
+            else:
+                out.append("“" if open_inner else "”")
+                open_inner = not open_inner
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 class LLMPool:

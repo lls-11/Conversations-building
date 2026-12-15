@@ -21,5 +21,5 @@
 - fix_hint：真实会谈在这里更可能是什么样（给方向，不写台词）
 然后给出 p_synthetic（0-1，你认为是合成的概率）和 overall（一句话总评）。
 
-只输出 JSON：
+只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
 {"p_synthetic": 0.0, "flags": [{"turn_ids": [], "tell_id": "", "level": "", "scope": "local", "evidence": "", "fix_hint": ""}], "overall": ""}
