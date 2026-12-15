@@ -65,7 +65,7 @@ dialogsim run --scenario crisis_hotline -n 2 -j 1 -v
 dialogsim run --scenario counseling_session -n 2 -j 1 -v
 ```
 
-常用参数：`-n` 场数、`-j` 并行数、`--counselor hotline_novice` 指定咨询师画像、`--rounds 1` 减少评审轮数（省钱）、`--no-fidelity` 跳过一致性审核、`--no-critic` 跳过人设审核。
+常用参数：`-n` 场数、`-j` 并行数、`--counselor hotline_novice` 指定咨询师画像、`--polish` 打开"评审-修订-回滚"循环（默认关闭：贵 2-3 倍，逐句修订还会让上下文接不上，见 docs/03）、`--no-fidelity` 跳过一致性审核、`--no-critic` 跳过人设审核。
 
 结果在 `output/run_时间戳/`：先读 `transcripts/*.txt`，再看 `usage.json` 估算成本。一场 60 轮左右的会谈约 140-170 次调用。
 
