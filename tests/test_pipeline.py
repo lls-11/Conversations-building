@@ -479,3 +479,78 @@ def test_account_error_halts_saves_checkpoint_and_resumes(tmp_path, kb):
     assert [t["text"] for t in rec["turns"][: len(saved_turns)]] == saved_turns   # 接着断点往下，不是重来
     assert len(rec["turns"]) > len(saved_turns)
     assert not (tmp_path / "partial" / "crisis_hotline_7.json").exists()
+
+
+# ---------------------------------------------------------------- 外部智能体后端（文件队列）
+def test_agent_backend_end_to_end(tmp_path, kb, monkeypatch):
+    """流水线通过文件队列向三个通道要答案；用脚本扮演三个智能体（内容取自 MockBackend），整场跑通。"""
+    import threading
+
+    from dialogsim.llm.agent_backend import format_request, submit_answer, wait_request
+    from dialogsim.llm.mock import MockBackend
+
+    q = tmp_path / "queue"
+    monkeypatch.setenv("DIALOGSIM_AGENT_QUEUE", str(q))
+    pool = LLMPool("configs/providers.agent.yaml")
+    for prov in pool.providers.values():
+        prov["timeout"], prov["poll"] = 60, 0.02
+    mock = MockBackend()
+    seen = {"client": [], "counselor": [], "judge": []}
+    TASK = {"client_plan": "client.plan", "client_speak": "client.speak", "counselor_plan": "counselor.plan",
+            "counselor_speak": "counselor.speak", "summarize": "summarize", "judge": "judge", "persona": "persona.interview"}
+
+    def serve(lane):
+        while True:
+            req = wait_request(q, lane, wait=30, poll=0.02)
+            if req == "SESSION_OVER" or req == "NO_REQUEST_YET":
+                return
+            text = format_request(q, lane, req, f"{lane}-1")
+            seen[lane].append((req["role"], req["n"], text))
+            out = mock.complete(TASK.get(req["role"], req["role"]), req["messages"])
+            if req["n"] > 1:
+                out = json.dumps([out + "", out + "。", "嗯……" + out][: req["n"]], ensure_ascii=False)
+            assert submit_answer(q, lane, req["id"], out) is None
+
+    threads = [threading.Thread(target=serve, args=(lane,), daemon=True) for lane in ("client", "counselor", "judge")]
+    for t in threads:
+        t.start()
+    # 先用 mock 生成一份画像供复用（agent 模式下推荐复用画像）
+    base = tmp_path / "base"
+    run_case("crisis_hotline_7", 7, LLMPool("configs/providers.yaml", mock=True), kb, base,
+             RunConfig(scenario="crisis_hotline", fidelity=False))
+    rec = run_case("crisis_hotline_7", 7, pool, kb, tmp_path / "out",
+                   RunConfig(scenario="crisis_hotline", fidelity=False, personas_from=str(base)))
+    pool.event("DONE")
+    for t in threads:
+        t.join(timeout=40)
+    assert len(rec["turns"]) > 4
+    roles = {lane: {r for r, _, _ in v} for lane, v in seen.items()}
+    # 信息不对称：来访者的请求只出现在 client 通道，咨询师和评审各自独立
+    assert roles["client"] <= {"client_plan", "client_speak"}
+    assert {"counselor_plan", "counselor_speak"} <= roles["counselor"] and not roles["counselor"] & {"client_plan", "client_speak"}
+    assert roles["judge"] == {"judge"}
+    # 3 个候选只发一次请求
+    speak = [n for r, n, _ in seen["client"] if r == "client_speak"]
+    assert speak and all(n == 3 for n in speak)
+    assert sum(1 for t in rec["turns"] if t["speaker"] == "client") >= len(speak) - 1
+    # 同一个 system 提示词只完整显示一次
+    plans = [txt for r, _, txt in seen["client"] if r == "client_plan"]
+    assert "完全相同，略" in plans[1] and "完全相同，略" not in plans[0]
+    # 评审不会看到人设
+    judge_text = seen["judge"][0][2]
+    persona = json.loads((base / "personas" / "crisis_hotline_7.json").read_text(encoding="utf-8"))
+    assert persona["self_narrative"][:20] not in judge_text
+
+
+def test_agent_answer_validation(tmp_path):
+    from dialogsim.llm.agent_backend import submit_answer
+
+    lane = tmp_path / "client"
+    lane.mkdir()
+    (lane / "req_000001.json").write_text(json.dumps({"id": 1, "role": "client_plan", "messages": [], "json": True, "n": 1}))
+    (lane / "req_000002.json").write_text(json.dumps({"id": 2, "role": "client_speak", "messages": [], "json": False, "n": 3}))
+    assert "JSON" in submit_answer(tmp_path, "client", 1, "我想想")
+    assert submit_answer(tmp_path, "client", 1, '```json\n{"action": "回答"}\n```') is None
+    assert "已经被回答" in submit_answer(tmp_path, "client", 1, '{"action": "回答"}')
+    assert "数组" in submit_answer(tmp_path, "client", 2, "嗯")
+    assert submit_answer(tmp_path, "client", 2, '["嗯", "嗯……还行", "不知道"]') is None

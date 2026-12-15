@@ -268,6 +268,7 @@ def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir:
             raise
         ended_by, director_log = director.ended_by, list(director.log)
         _save_ckpt(ckpt, persona, turns, done=True, ended_by=ended_by, director_log=director_log)
+    pool.event("sim_done")
     rounds, rollbacks = [], 0
     for r in range(cfg.max_rounds):
         c = critique(turns, persona, prof, pool, ref, cfg, ended_by)

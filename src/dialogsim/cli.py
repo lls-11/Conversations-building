@@ -5,6 +5,7 @@
   dialogsim run      --scenario crisis_hotline -n 20 -j 4      # 完整流程，输出到 output/run_时间戳/
   dialogsim check                                              # 检查各模型 API 能否连通，并显示余额
   dialogsim run ... --out output/x --resume                    # 余额用完/中断后，从断点继续（已完成的个案跳过）
+  dialogsim agent next|answer --queue Q --lane client ...      # 用外部智能体（如 Claude 子 agent）当模型，见 docs/04
   dialogsim report   output/run_xxx/dialogues.jsonl            # 数据集层面报告（多样性、分布）
   dialogsim calibrate knowledge/exemplars/real/*.jsonl         # 用真实转录稿校准参照分布
   dialogsim blindtest make  --real ... --synthetic ... --out eval/packet_01
@@ -119,6 +120,7 @@ def cmd_run(args):
             except Exception as e:  # noqa: BLE001
                 logging.exception("seed=%s 失败", s)
                 print(f"[fail] seed={s}: {e}", file=sys.stderr)
+    pool.event("DONE")
     usage_path = out / "usage.json"
     usage = pool.usage_report()
     if args.resume and usage_path.exists():   # 断点续跑：把这次的用量记在之前的旁边，不覆盖
@@ -179,10 +181,32 @@ def cmd_calibrate(args):
     print(json.dumps(calibrate(args.paths), ensure_ascii=False, indent=1))
 
 
+def cmd_agent(args):
+    """外部智能体一侧：取请求 / 交答案。answer 成功后直接等下一个请求并打印，一次调用完成"交卷 + 领题"。"""
+    from .llm.agent_backend import format_request, submit_answer, wait_request
+
+    root = Path(args.queue)
+    if args.action == "answer":
+        if args.id is None:
+            sys.exit("answer 需要 --id")
+        err = submit_answer(root, args.lane, args.id, sys.stdin.read())
+        if err:
+            print(f"[未接受] {err}。改正后用同一个 --id 重新提交。")
+            sys.exit(1)
+        print(f"[已提交 #{args.id}]")
+    req = wait_request(root, args.lane, args.wait)
+    if isinstance(req, str):
+        print(req)   # SESSION_OVER：可以结束了；NO_REQUEST_YET：再执行一次 next
+        return
+    print(format_request(root, args.lane, req, args.agent))
+
+
 def cmd_compare(args):
     from .evaluation import compare_runs, flag_tally
 
-    res = compare_runs(_pool(args), args.a, args.b, save_to=args.out)
+    pool = _pool(args)
+    res = compare_runs(pool, args.a, args.b, save_to=args.out)
+    pool.event("DONE")
     res["flags_A"], res["flags_B"] = flag_tally(args.a), flag_tally(args.b)
     text = json.dumps(res, ensure_ascii=False, indent=1)
     if args.out:
@@ -251,6 +275,15 @@ def main(argv=None):
     p.add_argument("paths", nargs="+")
     p.set_defaults(func=cmd_calibrate)
 
+    p = sub.add_parser("agent", help="外部智能体当模型：取请求 / 交答案（见 docs/04）")
+    p.add_argument("action", choices=["next", "answer"])
+    p.add_argument("--queue", required=True, help="个案的队列目录（与运行时的 DIALOGSIM_AGENT_QUEUE 相同）")
+    p.add_argument("--lane", required=True, choices=["client", "counselor", "judge"])
+    p.add_argument("--agent", default="a1", help="智能体自己的标识（用于只显示一次相同的 system 提示词）")
+    p.add_argument("--id", type=int, default=None)
+    p.add_argument("--wait", type=float, default=540, help="最多等多少秒新请求")
+    p.set_defaults(func=cmd_agent)
+
     p = sub.add_parser("compare", parents=[common], help="同一 seed 的两个版本两两对比：哪个更像真实会谈")
     p.add_argument("--a", nargs="+", required=True, help="旧版本的输出目录")
     p.add_argument("--b", nargs="+", required=True, help="新版本的输出目录")
@@ -269,7 +302,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_blindtest)
 
     args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO if getattr(args, "verbose", False) else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     args.func(args)
 
 

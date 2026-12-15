@@ -133,6 +133,7 @@ class LLMPool:
         self.force_mock = mock
         self._clients: dict[str, Any] = {}
         self._mock = MockBackend()
+        self._agents: dict[str, Any] = {}   # 外部智能体后端（见 agent_backend.py），按 provider 名
         self._lock = threading.Lock()
         self.usage: dict[str, Usage] = {}
         self.halted: str | None = None   # 一旦出现账户级错误，所有线程的后续调用立即失败，不再白白发请求
@@ -156,7 +157,7 @@ class LLMPool:
         p = self.providers.get(route.provider)
         if p is None:
             return False
-        if p.get("type") == "mock":
+        if p.get("type") in ("mock", "agent"):
             return True
         if p.get("enabled") is False:
             return False
@@ -214,6 +215,10 @@ class LLMPool:
         if self.providers.get(route.provider, {}).get("type") == "mock" or route.provider == "mock":
             self._record(role, route)
             return self._mock.complete(task, messages)
+        if self.providers.get(route.provider, {}).get("type") == "agent":
+            self._record(role, route)
+            n = int({**route.params, **overrides}.get("n_batch", 1) or 1)
+            return self._agent(route.provider).complete(role, route.model, messages, json_mode=json_mode, n=n)
         params = {**route.params, **overrides}
         kwargs: dict[str, Any] = {"model": route.model, "messages": messages}
         for k in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "seed"):
@@ -282,6 +287,22 @@ class LLMPool:
                 {"role": "user", "content": "上面的输出不是合法 JSON。请只输出修正后的、完整合法的 JSON，不要任何解释或代码块标记。"},
             ]
             return extract_json(self.chat(role, repair, task=task, json_mode=True, **overrides))
+
+    def _agent(self, provider: str):
+        with self._lock:
+            if provider not in self._agents:
+                from .agent_backend import AgentBackend, queue_dir
+
+                p = self.providers[provider]
+                self._agents[provider] = AgentBackend(queue_dir(p.get("queue_dir")),
+                                                      timeout=float(p.get("timeout", self.defaults.get("timeout", 3600))),
+                                                      poll=float(p.get("poll", 0.5)))
+            return self._agents[provider]
+
+    def event(self, name: str) -> None:
+        """通知外部智能体后端：sim_done（对话生成结束）/ DONE（个案结束）。其他后端忽略。"""
+        for b in list(self._agents.values()):
+            b.mark(name)
 
     def balances(self) -> dict[str, dict]:
         """查询配置了 balance_url 的服务商余额（DeepSeek: GET /user/balance）。查询失败返回 {"error": ...}。"""

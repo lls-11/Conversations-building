@@ -1,0 +1,50 @@
+# =============================================================================
+# 模型池配置 —— 用外部智能体（例如 Claude Code 的子 agent、或人工）代替 API
+# 用法（每个个案一个进程、一个队列目录）：
+#   DIALOGSIM_AGENT_QUEUE=output/agentq/crisis_101 dialogsim run --config configs/providers.agent.yaml \
+#       --scenario crisis_hotline -n 1 --seed 101 --personas output/v4_crisis --no-fidelity --out output/agent_crisis
+# 然后分别让三个互不相通的智能体服务三个通道：
+#   dialogsim agent next --queue output/agentq/crisis_101 --lane client    --agent c1
+#   dialogsim agent next --queue output/agentq/crisis_101 --lane counselor --agent k1
+#   dialogsim agent next --queue output/agentq/crisis_101 --lane judge     --agent j1
+# 详见 docs/04_用智能体代替API.md
+#
+# model 字段在这里表示"通道"：
+#   client    —— 只服务来访者（看得到人设）
+#   counselor —— 只服务咨询师和摘要（看不到人设：信息不对称）
+#   judge     —— 只服务评审（盲评：只看逐字稿）
+# 建议用 --personas 复用已有画像；画像请求会走 client 通道（很长、要推理），能复用就复用。
+# =============================================================================
+
+defaults:
+  timeout: 3600        # 一个请求最多等多久（秒）没人回答就算失败；断点会保存，可 --resume
+  max_retries: 0
+
+providers:
+  agent:
+    type: agent
+    # queue_dir: output/agentq/xxx   # 也可以写在这里；环境变量 DIALOGSIM_AGENT_QUEUE 优先
+  mock:
+    type: mock
+
+roles:
+  persona:
+    - {provider: agent, model: client}
+  persona_critic:
+    - {provider: agent, model: client}
+  client_plan:
+    - {provider: agent, model: client}
+  client_speak:     # 一次请求要 3 个候选（RunConfig.n_candidates），代码按扣分挑一个
+    - {provider: agent, model: client, n_batch: 3}
+  counselor_plan:
+    - {provider: agent, model: counselor}
+  counselor_speak:
+    - {provider: agent, model: counselor, n_batch: 3}
+  summarize:        # 摘要只基于逐字稿，给咨询师一侧做
+    - {provider: agent, model: counselor}
+  judge:
+    - {provider: agent, model: judge}
+  fidelity:         # 需要看人设，若要做请换成单独的通道；默认用 --no-fidelity 跳过
+    - {provider: agent, model: judge}
+  revise:
+    - {provider: agent, model: judge}
