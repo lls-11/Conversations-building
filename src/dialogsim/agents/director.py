@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+import re
 import random
 
 from ..schema import CaseSkeleton, Turn
@@ -47,6 +48,11 @@ EARLY_ENDINGS = {"来电者突然挂断", "来电者敷衍或拒绝继续", "来
 CLIENT_LEADS_CLOSE = {"来访者提前想结束", "来电者敷衍或拒绝继续"}
 SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
 MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
+# 收尾阶段来访者冒出来的风险信号：不能照常挂掉（Claude 评审：结尾才说「以前也这样想过好几次」，接线员没接就道别）
+RISK_TALK = re.compile(r"不想活|活着没(意思|劲)|想死|死了算|自杀|结束(自己|生命|这一切)|跳下去|轻生|药.{0,4}(攒|存)|(攒|存).{0,4}药|"
+                       r"不想(再)?醒|伤害自己|割|撑不下去|也想过|想过好几次|又冒出来")
+FINAL_GOODBYE_P = {"phone": 0.9, "face_to_face": 0.85, "video": 0.85, "text": 0.7}
+
 CRISIS_MUST_ASK = {"prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
                    "protective": "有什么让他还撑着的人或事"}
 
@@ -63,6 +69,8 @@ class Director:
         self.closing = False
         self.closing_left = 0
         self.await_client_close = False   # 收尾已开始，但还在等来访者先把"想结束"说出口
+        self.final_goodbye = False        # 咨询师已道别，等来访者回最后一句
+        self.risk_followup = False        # 收尾时冒出了风险信号，收尾已延长
         self.defer_close_until: int | None = None
         self.wants_end_streak = 0
         self.main_concern_raised = False
@@ -151,6 +159,8 @@ class Director:
         if self.abrupt_at is not None and n >= self.abrupt_at:
             notes.append(self.cfg["client"])
             self.log.append(f"client_turn {n}: 突然挂断")
+        elif self.final_goodbye:
+            notes.append("对方已经在道别了。你回最后一句：很短（「好，谢谢啊」「嗯，拜拜」「好」之类），不要再开新话题、不要再总结。")
         elif self.closing and self.closing_style == "来访者先走":
             notes.append("你这边突然有事得马上走（有人叫你、要上班、要睡了、手机快没电），匆匆说一句就结束，话可能没说完。")
             self.log.append(f"client_turn {n}: 来访者先走")
@@ -174,13 +184,18 @@ class Director:
             notes.append("收尾提示：" + self.cfg["counselor"])
         if self.counselor_closing and self.closing_style in CLOSING_NOTES:
             notes.append(CLOSING_NOTES[self.closing_style])
+        if self.risk_followup and last is not None and last.speaker == "client" and RISK_TALK.search(last.text):
+            notes.append("对方在快结束时说到了想死/伤害自己这类的话。这不能就这样道别：先接住这句，按你的水平问清楚现在的情况和安全，"
+                         "再决定怎么收尾（可以问得笨拙，但不能当没听见）。")
         if self.counselor_closing and self.closing_left == 1:
             notes.append("这是你这次的最后一句话：简短道别" + ("（如果约了下次，带一句时间）" if self.sk.scenario != "crisis_hotline"
                                                        else "（可以说一句随时可以再打来）") + "，不要只回一个「嗯」。")
         if self.counselor_closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
             missing = [q for k, q in CRISIS_MUST_ASK.items() if str(risk.get(k, "未评估")) in ("未评估", "")]
-            if missing:
-                notes.append("挂电话之前，按培训要求你还没问到：" + "；".join(missing) + "。按你的水平自然地问（新手可能问得生硬一点）。")
+            # 一次只提一项、而且不是每轮都提：一口气补齐就成了念清单（Claude 评审：「那下一个问题啊」）
+            if missing and self.rng.random() < 0.6:
+                notes.append("挂电话之前，按培训要求还有一件你没问到：" + missing[0] + "。找个缝隙自然地问一句，"
+                             "不要说「下一个问题」「还有一个问题」这种念表格的话；没机会问就算了。")
         return "\n".join(notes)
 
     def _needs_risk_screen(self, risk: dict | None, last: Turn | None) -> bool:
@@ -273,7 +288,7 @@ class Director:
         """咨询师这一侧是否已经知道在收尾。"""
         return self.closing and not self.await_client_close
 
-    def after_client(self, meta: dict) -> bool:
+    def after_client(self, meta: dict, text: str = "") -> bool:
         """返回 True 表示会谈到此结束。"""
         self.client_turns += 1
         if self.await_client_close:
@@ -284,6 +299,15 @@ class Director:
         if self.abrupt_at is not None and self.client_turns >= self.abrupt_at:
             self.ended_by = "client_hangup"
             return True
+        if self.final_goodbye:
+            self.ended_by = "closed"
+            return True
+        if self.closing and not self.risk_followup and RISK_TALK.search(text):
+            # 收尾时才冒出来的风险：延长两到三轮，让咨询师先跟进（不再按原计划直接道别）
+            self.risk_followup = True
+            if self.closing_left < 99:
+                self.closing_left = max(self.closing_left, 0) + self.rng.randint(2, 3)
+            self.log.append(f"client_turn {self.client_turns}: 收尾时出现风险信号，延长收尾")
         self.wants_end_streak = self.wants_end_streak + 1 if plan.get("wants_to_end") else 0
         if not self.closing:
             if self.defer_close_until is not None and self.client_turns >= self.defer_close_until and not self.pending_events():
@@ -314,6 +338,11 @@ class Director:
         if self.counselor_closing:
             self.closing_left -= 1
             if self.closing_left <= 0:
+                # 真实的电话/会谈多数是来访者回一句「好，拜拜」才结束，不是停在咨询师的话上
+                if self.closing_style != "来访者先走" and self.rng.random() < FINAL_GOODBYE_P.get(self.sk.modality, 0.8):
+                    self.final_goodbye = True
+                    self.log.append(f"client_turn {self.client_turns}: 等来访者道别")
+                    return False
                 self.ended_by = "closed"
                 return True
         return False

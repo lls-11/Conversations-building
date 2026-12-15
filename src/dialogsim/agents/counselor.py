@@ -21,7 +21,9 @@ NO_SHRINK = re.compile(r"自杀|自伤|伤害|死|风险|安全|危险|评估|�
 _QUESTION_END = re.compile(r"[？?]\s*$|[吗呢][。！]?\s*$")
 
 
-_ASKS = re.compile(r"[？?]|会不会|是不是|能不能|有没有|要不要|可不可以|吗[，。！…\s]|嘛[，。！…\s]|匿不匿名|留不留|录不录")
+_ASK_WORDS = re.compile(r"我(想|就|先)?问(一下|问|你)|想问|请问")
+_ASK_AB = re.compile(r"匿不匿名|录不录|记不记|留不留|收不收费|是不是|会不会|能不能|可不可以|要不要|有没有")
+_CLAUSE_END = re.compile(r"(?<=[。！!？?…\n])")
 
 
 # 来访者把话语权推给咨询师（「你问嘛」「不晓得从哪儿说起」）：真实咨询师会接过来问，而不是复读对方
@@ -55,8 +57,16 @@ def _is_question(text: str) -> bool:
 
 
 def client_asked_something(text: str) -> bool:
-    """来访者这一轮里问了咨询师什么（不只看句末问号：「你们这个匿不匿名嘛，我就问问」也算）。"""
-    return bool(_ASKS.search(text))
+    """来访者这一轮是不是在问咨询师（「你们这个匿不匿名嘛，我就问问」也算）。
+
+    只看最后一两小句：真想要答案的问题一般放在话尾。v6 试跑里旧规则把句末语气词「嘛」和转述的问话
+    （「钱够不够用、有没有找对象，就这三样，来回问」）都当成了提问，一场 50 轮里 17 轮被判"对方在问"。"""
+    clauses = [c for c in _CLAUSE_END.split(text.strip()) if c.strip()]
+    tail = "".join(clauses[-2:]).strip()
+    if re.search(r"[？?]", tail) or re.search(r"[吗呢][。！!…~～\s]*$", tail):
+        return True
+    last = re.split(r"[，,；;、…。！!\n]", tail.rstrip("。！!…~～ \n，,"))[-1]
+    return bool(_ASK_AB.search(last) or _ASK_WORDS.search(text))
 
 
 class CounselorAgent:

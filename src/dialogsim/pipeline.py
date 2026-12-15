@@ -130,7 +130,7 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
             t = Turn(idx=len(turns) + 1, speaker="client", text=text, meta=meta)
             director.advance_time(t, sk.modality)
             turns.append(t)
-            if director.after_client(meta):
+            if director.after_client(meta, meta.get("pre_typo") or text):
                 break
             double = director.wants_double_text() and not double
             speaker = "client" if double else "counselor"

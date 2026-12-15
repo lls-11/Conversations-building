@@ -631,3 +631,62 @@ def test_v6_prior_sessions_and_crisis_risk_prompt(tmp_path, pool, kb):
 def test_v6_uncertain_answer_is_not_a_question():
     from dialogsim.agents.counselor import client_asked_something, _is_question
     assert client_asked_something("八月份？") and _is_question("那个二面是什么时候？")
+
+
+def test_v7_question_detection_ignores_declarative_ma():
+    from dialogsim.agents.counselor import client_asked_something as asked
+    # 西南话句末「嘛」是陈述语气；转述别人问过的话也不是在问咨询师（子 agent 试跑：50 轮里 17 轮被判"对方在问"）
+    for t in ("刚毕业嘛，找工作也不顺", "男的嘛，", "简历还投着嘛，没回音", "每次打电话就问钱够不够用、有没有找对象…也正常嘛，"):
+        assert not asked(t), t
+    for t in ("你们这个匿不匿名嘛，我就问问", "会不会告诉我家里", "你们是不是要录音嘛", "这个要收费吗", "八月份？"):
+        assert asked(t), t
+
+
+def test_v7_multi_question_uptake_and_short_share():
+    from dialogsim.agents.moves import sample_uptake, sample_counselor_move, DEFAULT_MOVES, COUNSELOR_MOVES
+    st = {"trust": 5, "openness": 5, "intensity": 5}
+    n = 3000
+    one = sum(sample_uptake(random.Random(i), [], st, "开放式提问", "那你最近睡得怎么样？") == "只接一半" for i in range(n))
+    three = sum(sample_uptake(random.Random(i), [], st, "开放式提问", "睡得怎么样？吃饭呢？家里知道吗？") == "只接一半"
+                for i in range(n))
+    assert three > 1.8 * one
+    # 极简回应的份额回到 15% 上下（试跑只有 2%，参照约 20%）
+    rng, hist, short = random.Random(1), [], 0
+    for _ in range(2000):
+        m = sample_counselor_move(rng, DEFAULT_MOVES["hotline_novice"], hist, False)
+        hist.append(m)
+        short += bool(COUNSELOR_MOVES.get(m, {}).get("short"))
+    assert 0.12 <= short / 2000 <= 0.3
+
+
+def test_v7_closing_goodbye_and_late_risk():
+    from dialogsim.agents.director import Director
+    sk = sample_case("crisis_hotline", random.Random(3), "c", 3)
+    sk.session.events = []
+    endings = set()
+    for s in range(30):
+        d = Director(sk, random.Random(s))
+        d.closing_style, d.abrupt_at = "咨询师收尾", None
+        d.closing, d.closing_left, d.client_turns = True, 1, 20
+        if d.after_counselor({}):
+            endings.add("counselor")
+            continue
+        assert d.final_goodbye and "道别" in d.client_note()
+        assert d.after_client({}, "好，拜拜") and d.ended_by == "closed"
+        endings.add("client")
+    assert endings == {"client", "counselor"}
+    # 收尾时冒出风险信号：延长收尾，提示接线员跟进
+    d = Director(sk, random.Random(0))
+    d.abrupt_at = None
+    d.closing, d.closing_left, d.client_turns = True, 1, 20
+    last = Turn(idx=40, speaker="client", text="其实前几年也想过好几次", meta={})
+    assert not d.after_client({}, last.text)
+    assert d.risk_followup and d.closing_left >= 3
+    assert "不能就这样道别" in d.counselor_note(41, {"ideation": "有"}, last)
+    # 危机热线收尾前的必问项：一次最多一项，不念清单
+    notes = [Director(sk, random.Random(s)) for s in range(20)]
+    for d in notes:
+        d.closing, d.closing_left, d.client_turns = True, 3, 20
+        note = d.counselor_note(41, {"ideation": "有", "prior_attempts": "未评估", "current_safety": "未评估",
+                                     "protective": "未评估"}, Turn(idx=40, speaker="client", text="嗯", meta={}))
+        assert note.count("没问到") <= 1 and "；" not in note.split("没问到")[-1].split("。")[0]

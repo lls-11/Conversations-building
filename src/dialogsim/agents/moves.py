@@ -72,7 +72,7 @@ def _wchoice(rng: random.Random, weights: dict[str, float]) -> str:
     return items[-1][0]
 
 
-SHORT_SCALE = 0.65     # v4：咨询师极简话轮占 36–47%（参照约 20–25%），判别器指出「空话轮占近一半」「语言能力忽高忽低」
+SHORT_SCALE = 0.85     # v4：咨询师极简话轮占 36–47%（参照约 20–25%），判别器指出「空话轮占近一半」「语言能力忽高忽低」
 EARLY_BOOST = {"开放式提问": 2.0, "封闭式提问": 1.3, "结构化": 1.5, "提供信息": 1.3, "建议": 0.2, "自我暴露": 0.0,
                "最小鼓励": 0.6, "复述": 0.4, "沉默等待": 0.5, "解释": 0.0, "面质": 0.0, "此时此地": 0.0, "简短总结": 0.0}
 
@@ -101,7 +101,7 @@ def sample_counselor_move(rng: random.Random, weights: dict[str, float] | None, 
     if client_minimal:   # 对方只回了个「嗯」：再回一个「嗯」就成了互相嗯来嗯去（v4 实测连着三轮）
         for k in w:
             if COUNSELOR_MOVES.get(k, {}).get("short"):
-                w[k] *= 0.3
+                w[k] *= 0.5
     recent_q = sum(1 for m in history[-3:] if COUNSELOR_MOVES.get(m, {}).get("question"))
     if recent_q >= 2:
         for k in w:
@@ -176,6 +176,8 @@ def sample_uptake(rng: random.Random, styles: list[str], state: dict, counselor_
         w["不认同"] *= 0.25         # 对方只嗯了一声，没什么可不认同的；否则就成了「你光嗯一声是啥意思」（v4 202 连着 7 轮）
     if len(counselor_text) < 8:
         w["听岔"] *= 0.3
+    if counselor_text.count("？") + counselor_text.count("?") >= 2:
+        w["只接一半"] *= 3.0        # 一口气被问了好几个，真人一般只答其中一个（Claude 评审：三问三答、按顺序）
     return _wchoice(rng, w)
 
 
