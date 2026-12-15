@@ -18,6 +18,7 @@ _VAR = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 @lru_cache(maxsize=None)
 def _load(name: str) -> tuple[str, str]:
     text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()   # 注释只给人看
     if "=== USER ===" in text:
         sys_part, user_part = text.split("=== USER ===", 1)
     else:

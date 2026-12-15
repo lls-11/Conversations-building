@@ -62,7 +62,8 @@ def cmd_run(args):
 
     pool, kb = _pool(args), KnowledgeBase()
     cfg = RunConfig(scenario=args.scenario, counselor_profile=args.counselor, persona_critic=not args.no_critic,
-                    max_rounds=args.rounds, accept_p=args.accept_p, fidelity=not args.no_fidelity)
+                    max_rounds=max(args.rounds, 2 if args.polish else 0), accept_p=args.accept_p,
+                    fidelity=not args.no_fidelity, revise=args.polish, max_rollbacks=1 if args.polish else 0)
     out = Path(args.out) if args.out else ROOT / "output" / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "run_config.json").write_text(json.dumps({**cfg.__dict__, "n": args.n, "seed": args.seed, "mock": args.mock},
@@ -168,7 +169,9 @@ def main(argv=None):
     p.add_argument("-j", "--jobs", type=int, default=2)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--counselor", default=None, help="指定咨询师画像 id（见 configs/counselor_profiles.yaml）")
-    p.add_argument("--rounds", type=int, default=2, help="评审-修订轮数")
+    p.add_argument("--rounds", type=int, default=0, help="评审-修订轮数（默认 0：只做最终评审打分）")
+    p.add_argument("--polish", action="store_true",
+                   help="打开评审-修订-回滚循环（贵 2-3 倍；逐句修订可能让上下文接不上）")
     p.add_argument("--accept-p", type=float, default=0.35)
     p.add_argument("--no-critic", action="store_true")
     p.add_argument("--no-fidelity", action="store_true")

@@ -60,10 +60,10 @@ class ClientAgent:
         self.state, self.disclosed = dict(snap["state"]), list(snap["disclosed"])
 
     def _facts_table(self) -> str:
+        # 整场不变（哪些已说放在每轮变化的部分里），这样能命中前缀缓存
         rows = []
         for f in self.p.facts:
-            mark = "（已说）" if f.id in self.disclosed else ""
-            rows.append(f"- {f.id} [{f.layer}]{mark} {f.content} ｜触发：{f.trigger} ｜初次说法：{f.first_phrasing}")
+            rows.append(f"- {f.id} [{f.layer}] {f.content} ｜触发：{f.trigger} ｜初次说法：{f.first_phrasing}")
         return "\n".join(rows) or "（无）"
 
     def _sanitize(self, plan: dict) -> dict:
@@ -102,7 +102,7 @@ class ClientAgent:
         if plan["action"] in ("沉默", "极简回应"):
             target = self.rng.randint(1, 4)
         elif (plan["action"] in SHRINKABLE and not plan["reveal_fact_ids"] and turns
-              and self.rng.random() < float(ref.get("minimal_ratio", 0.15))):
+              and self.rng.random() < min(0.5, 2.5 * float(ref.get("minimal_ratio", 0.15)))):
             # 真实来访者大量"嗯""对""不知道"；LLM 几乎从不主动这样回，所以按参照比例强制一部分
             target = self.rng.randint(1, 4)
             plan["forced_minimal"] = True

@@ -37,8 +37,11 @@ class RunConfig:
     scenario: str = "crisis_hotline"
     counselor_profile: str | None = None
     persona_critic: bool = True
-    max_rounds: int = 2               # 评审-修订轮数
-    max_rollbacks: int = 1            # 轨迹问题最多回滚重演次数
+    # 默认不修订、不回滚：实测逐句修订会让后一句"接不上"（成了最主要的破绽来源），回滚则让成本翻倍。
+    # 评审只做一次，用来打分和筛选；需要时用 --polish 打开旧的"评审-修订-回滚"循环。
+    max_rounds: int = 0               # 评审-修订轮数（0 = 只做最终评审）
+    max_rollbacks: int = 0            # 轨迹问题最多回滚重演次数
+    revise: bool = False              # 是否逐句修订被标记的话轮
     accept_p: float = 0.35            # 判别器认为"合成概率"低于此值即接受
     fidelity: bool = True
     summary_every: int = 16
@@ -221,6 +224,8 @@ def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir:
             director_log += [f"rollback@{k}"] + director.log
             rollbacks += 1
             continue
+        if not cfg.revise:
+            break
         changed = revise_local(turns, local, persona, prof, pool)
         rounds[-1]["revised_turns"] = changed
     final = critique(turns, persona, prof, pool, ref, cfg, ended_by)

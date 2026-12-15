@@ -101,7 +101,7 @@ def test_trajectory_flag_triggers_rollback(tmp_path, pool, kb, monkeypatch):
         return orig(self, task, messages)
 
     monkeypatch.setattr(mockmod.MockBackend, "complete", fake)
-    rec = run_case("r1", 1, pool, kb, tmp_path, RunConfig(max_rounds=2))
+    rec = run_case("r1", 1, pool, kb, tmp_path, RunConfig(max_rounds=2, max_rollbacks=1, revise=True))
     sess = json.loads((tmp_path / "sessions" / "r1.json").read_text(encoding="utf-8"))
     assert any(x.startswith("rollback@") for x in sess["director_log"])
     assert rec["quality"]["p_synthetic"] == 0.1
