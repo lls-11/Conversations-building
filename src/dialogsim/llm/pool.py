@@ -46,6 +46,7 @@ class Usage:
     calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cache_hit_tokens: int = 0       # DeepSeek 的 prompt_cache_hit_tokens：命中前缀缓存的输入，按低价计费
     failures: int = 0
     by_route: dict[str, int] = field(default_factory=dict)
 
@@ -199,6 +200,7 @@ class LLMPool:
             if usage is not None:
                 u.prompt_tokens += getattr(usage, "prompt_tokens", 0) or 0
                 u.completion_tokens += getattr(usage, "completion_tokens", 0) or 0
+                u.cache_hit_tokens += getattr(usage, "prompt_cache_hit_tokens", 0) or 0
 
     def _call_route(self, role: str, route: Route, messages: list[dict], *, task: str, json_mode: bool, overrides: dict) -> str:
         if self.providers.get(route.provider, {}).get("type") == "mock" or route.provider == "mock":
@@ -271,6 +273,7 @@ class LLMPool:
                 "failures": u.failures,
                 "prompt_tokens": u.prompt_tokens,
                 "completion_tokens": u.completion_tokens,
+                "cache_hit_tokens": u.cache_hit_tokens,
                 "by_route": u.by_route,
             }
             for role, u in self.usage.items()
