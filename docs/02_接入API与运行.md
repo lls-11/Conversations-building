@@ -35,7 +35,9 @@ LOCAL_API_KEY=EMPTY             # 本地 vLLM / Ollama
 | `fidelity` | 一致性审核 | 推理模型 |
 | `revise` / `summarize` | 改写 / 摘要 | 对话模型 / 便宜的小模型 |
 
-**只有一家的 key？** 把每个角色列表的第一项都改成这一家，例如全部使用 `deepseek`（推理用 `deepseek-reasoner`，其余用 `deepseek-chat`），或全部使用 `dashscope`（`qwen-max` / `qwen-plus` / `qwen-turbo`）。模型名以平台控制台为准。
+**只有 DeepSeek 的 key？** 直接用现成的单家配置：所有命令加 `--config configs/providers.deepseek_only.yaml`。
+
+**只有其他某一家的 key？** 复制一份配置，把每个角色列表的第一项都改成这一家，例如全部使用 `deepseek`（推理用 `deepseek-reasoner`，其余用 `deepseek-chat`），或全部使用 `dashscope`（`qwen-max` / `qwen-plus` / `qwen-turbo`）。模型名以平台控制台为准。
 
 推理模型（如 `deepseek-reasoner`）不支持 JSON 模式时，在该项上加 `json_mode: false`，程序会从文本里解析 JSON。
 
@@ -43,6 +45,10 @@ LOCAL_API_KEY=EMPTY             # 本地 vLLM / Ollama
 
 ```bash
 dialogsim check
+```
+
+```bash
+dialogsim check --config configs/providers.deepseek_only.yaml
 ```
 
 每个配置过的模型各发一条极短请求，输出 `[通过]` / `[失败]` / `[跳过]`。
@@ -68,7 +74,7 @@ dialogsim run --scenario counseling_session -n 2 -j 1 -v
 | 现象 | 原因与处理 |
 |---|---|
 | `没有可用路由` | `.env` 里没有该角色候选模型对应的 key，或 key 变量名拼错 |
-| `401` / `403` | key 无效或没有该模型的权限 |
+| `401` / `403` | key 无效或没有该模型的权限；DeepSeek 报 `Authentication Fails ... is invalid` 时，到平台控制台确认 key 是否完整复制、是否已被删除 |
 | `404` / `model not found` | 模型名写错，或平台已改名 |
 | `data_inspection_failed` / `Content Exists Risk` | 云端内容审核拦截了自伤相关内容，程序会自动切到下一个路由；频繁发生时建议为该角色加一个备选平台，或部署本地模型 |
 | 限流 `429` | 降低 `-j` 并行数；程序会自动指数退避重试 |

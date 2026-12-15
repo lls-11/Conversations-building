@@ -1,0 +1,43 @@
+# =============================================================================
+# 模型池配置 —— 只用 DeepSeek 一家的版本
+# 用法：dialogsim run --config configs/providers.deepseek_only.yaml ...
+# ⚠ 来访者、咨询师、判别器同属一个模型家族，存在"互相镜像"和自我偏好的问题；
+#   有第二家 key 后，建议把 counselor_speak 和 judge 换成别家（见 providers.yaml）。
+# =============================================================================
+
+providers:
+  deepseek:
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+    supports_json_mode: true
+  mock:
+    type: mock
+
+roles:
+  persona:
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 8000, json_mode: false}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 6000}
+  persona_critic:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 4000}
+  client_plan:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 1200}
+  client_speak:
+    - {provider: deepseek, model: deepseek-chat, temperature: 1.1, max_tokens: 600}
+  counselor_plan:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.6, max_tokens: 1200}
+  counselor_speak:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 500}
+  judge:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 4000}
+  fidelity:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 4000}
+  revise:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 800}
+  summarize:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 800}
+
+defaults:
+  timeout: 180
+  max_retries: 3
+  cache: false
+  cache_dir: .cache/llm

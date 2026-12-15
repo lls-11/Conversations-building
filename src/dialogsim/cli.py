@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def _pool(args):
     from .llm import LLMPool
 
-    return LLMPool(ROOT / "configs" / "providers.yaml", mock=args.mock)
+    cfg = Path(args.config) if getattr(args, "config", None) else ROOT / "configs" / "providers.yaml"
+    return LLMPool(cfg, mock=args.mock)
 
 
 def cmd_sample(args):
@@ -146,6 +147,7 @@ def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--mock", action="store_true", help="使用离线假模型跑通流程（无需 API key）")
     common.add_argument("-v", "--verbose", action="store_true")
+    common.add_argument("--config", default=None, help="模型池配置文件，默认 configs/providers.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("sample", parents=[common])
