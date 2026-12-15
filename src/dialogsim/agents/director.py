@@ -40,6 +40,7 @@ CLOSING_NOTES = {
     "简短": "收尾就一两句话。不要总结今天谈了什么，不要说鼓励、肯定、展望的话（比如「说出来就好」「你已经很不容易了」）。",
     "带一句小结": "可以用一句话提一下今天说到的某一件事，但不要升华、不要正面展望、不要替对方下结论。",
 }
+CLOSING_EVENTS = {"门把手式披露", "表面同意实则拒绝", "收回刚说的话", "前后说法矛盾"}
 DOUBLE_TEXT_STYLES = {"话多细节泛滥": 2.0, "情绪激动难以平复": 1.8, "绕圈跑题": 1.4, "寡言挤牙膏": 0.4}
 EARLY_ENDINGS = {"来电者突然挂断", "来电者敷衍或拒绝继续", "来访者提前想结束"}
 SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
@@ -202,8 +203,18 @@ class Director:
         """进入收尾。若还有没发生的事件，先把它们挪到接下来几轮（每隔一轮一个），发生完再收尾。"""
         pending = self.pending_events()
         if pending and self.defer_close_until is None and self.abrupt_at is None:
-            # 只把最近的一个事件提前，其余取消：把几个事件挤在一起比少一个事件更假
-            first, rest = pending[0], pending[1:]
+            # 只把"适合发生在收尾前"的最近一个事件提前，其余取消：把哭泣之类挤到收尾前比少一个事件更假
+            fits = [e for e in pending if e.name in CLOSING_EVENTS]
+            if not fits:
+                for e in pending:
+                    e.fired, e.skipped = True, True
+                self.log.append(f"client_turn {self.client_turns}: 取消未发生的事件 {[e.name for e in pending]}")
+                self.closing, self.closing_left = True, left
+                if self.closing_style == "来访者先走" and self.abrupt_at is None:
+                    self.closing_left = 99
+                self.log.append(f"client_turn {self.client_turns}: {why}（{self.closing_style}）")
+                return
+            first, rest = fits[0], [e for e in pending if e is not fits[0]]
             first.at_turn = self.client_turns + 1
             for e in rest:
                 e.fired = True

@@ -19,6 +19,7 @@ COUNSELOR_TICS = ["嗯嗯", "我听到了", "我听见了", "是这样啊", "我
 
 _CLAUSE_SPLIT = re.compile(r"[，,。！!？?；;…\n～~、\s]+")
 _QUOTE = re.compile(r"[「“\"『]([^」”\"』]{3,30})[」”\"』]")
+_PUNCT_KEEP = re.compile(r"[\s「」“”\"『』]")
 _PUNCT = re.compile(r"[\s，,。！!？?；;：:…、～~「」“”\"『』（）()\[\]【】·—-]+")
 
 
@@ -122,10 +123,12 @@ def revision_problem(turns: list, idx: int, new: str) -> str | None:
     return None
 
 
-def message_count(rng, target: int) -> int:
-    """文字聊天里这一轮发几条消息：多数是一条，话多时才连发。"""
+def message_count(rng, target: int, speaker: str = "client") -> int:
+    """文字聊天里这一轮发几条消息：多数是一条，话多时才连发。咨询师很少拆成多条。"""
     if target <= 15:
         return 1
+    if speaker == "counselor":
+        return 2 if target > 40 and rng.random() < 0.2 else 1
     r = rng.random()
     cap = 1 + target // 25
     n = 1 if r < 0.5 else 2 if r < 0.78 else 3 if r < 0.92 else 4
@@ -181,6 +184,11 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
     if any(overlap(text, p) >= 0.7 for p in own_prev[-12:] if len(p) > 6):
         score += 3
         why.append("和自己前面的话几乎一样")
+    prev_clauses = {c for p in own_prev for c in _CLAUSE_SPLIT.split(_PUNCT_KEEP.sub("", p)) if len(c) >= 8}
+    rep = [c for c in _CLAUSE_SPLIT.split(_PUNCT_KEEP.sub("", text)) if len(c) >= 8 and c in prev_clauses]
+    if rep:
+        score += 2 * len(rep)
+        why.append(f"原样重复了自己说过的「{rep[0]}」")
     hits = sum(1 for p in _tell_patterns()[speaker] if p.search(text))
     if hits:
         score += 3 * hits
@@ -194,6 +202,10 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if bad:
             score += 6 * len(bad)
             why.append(f"引用了对方没说过的「{'」「'.join(bad)}」")
+        last_other = other_prev[-1] if other_prev else ""
+        if len(_norm(text)) > 10 and overlap(text, last_other) >= 0.75:
+            score += 3
+            why.append("整句照搬对方刚说的话")
         if POSITIVE_REFRAME.search(text):
             score += 3
             why.append("正面赋义/鸡汤")

@@ -15,12 +15,21 @@ from .moves import COUNSELOR_MOVES, DEFAULT_MOVES, is_question_move, move_desc, 
 RISK_ITEMS = ["ideation", "plan", "means", "timeline", "prior_attempts", "substance", "current_safety", "protective", "supports"]
 DEFAULT_ERROR_RATE = 0.2          # 每轮出现"水平相关失误"的总概率上限；各失误按配置的 prob 加权
 # 计划者只有在这些情形下才能不按抽到的做法来
-NO_SHRINK = re.compile(r"自杀|自伤|伤害|死|风险|安全|危险|评估|计划|手段|方式|药|收尾|结束|开场|转介|紧急|报警|家属|位置")
+NO_SHRINK = re.compile(r"自杀|自伤|伤害|死|风险|安全|危险|评估|计划|手段|方式|药|收尾|结束|开场|转介|紧急|报警|家属|位置|"
+                       r"匿名|保密|录音|记录|隐私|回答|问了|问我|追问")
 _QUESTION_END = re.compile(r"[？?]\s*$|[吗呢][。！]?\s*$")
+
+
+_ASKS = re.compile(r"[？?]|会不会|是不是|能不能|有没有|要不要|可不可以|吗[，。！…\s]|嘛[，。！…\s]|匿不匿名|留不留|录不录")
 
 
 def _is_question(text: str) -> bool:
     return bool(_QUESTION_END.search(text.strip())) or "？" in text[-12:]
+
+
+def client_asked_something(text: str) -> bool:
+    """来访者这一轮里问了咨询师什么（不只看句末问号：「你们这个匿不匿名嘛，我就问问」也算）。"""
+    return bool(_ASKS.search(text))
 
 
 class CounselorAgent:
@@ -60,13 +69,18 @@ class CounselorAgent:
         mine_turns = [t for t in turns if t.speaker == "counselor"]
         mine = [t.text for t in mine_turns]
         last_client = next((t.text for t in reversed(turns) if t.speaker == "client"), "")
-        client_asked = bool(turns) and turns[-1].speaker == "client" and _is_question(last_client)
+        client_asked = bool(turns) and turns[-1].speaker == "client" and client_asked_something(last_client)
+        # 对方连着两轮都在问，而你上一轮没回答：这一轮必须回答（v4 实测：接线员二十多轮不回答「匿不匿名」）
+        prev_client = [t.text for t in turns if t.speaker == "client"][-2:-1]
+        must_answer = client_asked and bool(prev_client) and client_asked_something(prev_client[0]) and \
+            bool(mine_turns) and mine_turns[-1].meta.get("move") != "回答对方的问题"
 
         # 1) 本轮做法：代码按画像分布抽（开场、收尾时不抽，交给导演的提示）
         move = None
         if mine and not closing:
             history = [t.meta.get("move") or "" for t in mine_turns]
-            move = sample_counselor_move(self.rng, self.prof.moves or DEFAULT_MOVES.get(self.prof.id), history, client_asked)
+            move = ("回答对方的问题" if must_answer else
+                    sample_counselor_move(self.rng, self.prof.moves or DEFAULT_MOVES.get(self.prof.id), history, client_asked))
         err = self._sample_error(len(mine)) if move not in ("最小鼓励", "沉默等待", "复述") else None
         error_block = (f"\n## 本轮你会出现的失误（这是你目前的水平使然，自然地发生，不要刻意表演）\n{err['name']}：{err['desc']}\n"
                        if err else "")
@@ -98,6 +112,8 @@ class CounselorAgent:
             target = self.rng.randint(1, 4) if move != "复述" else self.rng.randint(2, 8)
         else:
             target = sample_length(self.rng, plan.get("length", "短"), tl.get("median", 20), tl.get("sigma", 0.8))
+            if move:   # 抽到的不是"短做法"（嗯、复述、沉默），就不能被压成一个「嗯」
+                target = max(target, 6)
         no_question = bool(move) and not overridden and not is_question_move(move) and move != "回答对方的问题"
 
         avoid = list(dict.fromkeys(overused(mine, COUNSELOR_TICS) + overused(mine, list(self.prof.catchphrases), ratio=0.45)))
@@ -106,7 +122,7 @@ class CounselorAgent:
             extra.append(f"这些说法你今天已经说了很多遍了，这一轮不要再用：{'、'.join(avoid)}")
         if no_question:
             extra.append("这一轮不要提问，不要用问号结尾。")
-        n_msgs = message_count(self.rng, target) if self.modality == "text" else None
+        n_msgs = message_count(self.rng, target, "counselor") if self.modality == "text" else None
         exemplars = ""
         if self.kb.has_exemplars:
             lines = self.kb.exemplar_lines(last_client + intent, "counselor", k=4)

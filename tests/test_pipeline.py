@@ -231,7 +231,7 @@ def test_director_defers_closing_until_events_fire():
     sk.session.ending_type = "情绪缓和后自然结束"
     sk.session.target_client_turns = 40
     from dialogsim.schema import ScheduledEvent
-    sk.session.events = [ScheduledEvent(name="哭泣", at_turn=30, note="你哭了"),
+    sk.session.events = [ScheduledEvent(name="门把手式披露", at_turn=30, note="你哭了"),
                          ScheduledEvent(name="长时间沉默", at_turn=35, note="你沉默")]
     d = Director(sk, random.Random(0))
     fired_notes = []
@@ -244,6 +244,29 @@ def test_director_defers_closing_until_events_fire():
     # 只提前最近的一个事件，其余取消，避免几个事件挤在一起
     assert "你哭了" in joined and "你沉默" not in joined and d.closing
     assert not d.pending_events() and sk.session.events[1].skipped
+
+
+def test_director_cancels_events_that_do_not_fit_closing():
+    sk = sample_case("crisis_hotline", random.Random(3), "c", 3)
+    sk.session.ending_type = "情绪缓和后自然结束"
+    sk.session.target_client_turns = 40
+    from dialogsim.schema import ScheduledEvent
+    sk.session.events = [ScheduledEvent(name="哭泣", at_turn=30, note="你哭了")]
+    d = Director(sk, random.Random(0))
+    notes = []
+    for _ in range(20):
+        notes.append(d.client_note())
+        d.after_client({"plan": {"wants_to_end": True, "main_concern_raised": True}})
+        if d.closing:
+            break
+    assert d.closing and "你哭了" not in "\n".join(notes) and sk.session.events[0].skipped
+
+
+def test_counselor_must_answer_repeated_question():
+    from dialogsim.agents.counselor import client_asked_something
+    assert client_asked_something("你们这个匿不匿名嘛，我就问问")
+    assert client_asked_something("会不会告诉我家里")
+    assert not client_asked_something("我就是睡不着，烦得很")
 
 
 def test_revision_rejected_when_it_breaks_context():

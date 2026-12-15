@@ -29,7 +29,7 @@ COUNSELOR_MOVES: dict[str, dict] = {
     "建议": {"desc": "提一个具体的建议或办法", "question": False},
     "聚焦当下": {"desc": "把话题拉到此刻、今晚、接下来几个小时", "question": True},
     "自我暴露": {"desc": "很简短地说一句你自己的感受或经历，然后把话题还给对方", "question": False},
-    "简短总结": {"desc": "把对方说过的几件事串起来说一下（不超过三点），不下结论", "question": False},
+    "简短总结": {"desc": "用你自己的话把对方说过的两件事连起来说一句（不要逐项罗列对方的原话），不下结论", "question": False},
     "面质": {"desc": "温和地指出对方前后说法不太一样，或者说的和表现的不一样", "question": False},
     "解释": {"desc": "试探性地说出你的一个理解（「我在想……会不会……」），说完等对方反应", "question": False},
     "此时此地": {"desc": "说你注意到的此刻你们之间的事（「你刚才说到这儿停了一下」）", "question": False},
@@ -55,6 +55,9 @@ DEFAULT_MOVES: dict[str, dict[str, float]] = {
                                      "提供信息": .04, "自我暴露": .02},
 }
 FALLBACK_MOVES = DEFAULT_MOVES["hotline_experienced"]
+# 少用的做法：用过之后要隔几轮才能再用（判别器：「同一段摘要模板重放了三次」）
+COOLDOWN = {"简短总结": 8, "自我暴露": 10, "建议": 4, "解释": 5, "面质": 5, "结构化": 8, "正常化": 3, "鼓励肯定": 3,
+            "提供信息": 2}
 INTERPRETIVE = {"情感反映", "解释", "面质", "此时此地", "正常化", "简短总结"}
 
 
@@ -80,6 +83,9 @@ def sample_counselor_move(rng: random.Random, weights: dict[str, float] | None, 
     w = dict(weights or FALLBACK_MOVES)
     if len(history) >= 2 and history[-1] == history[-2] and history[-1] in w:
         w[history[-1]] = 0.0
+    for m, gap in COOLDOWN.items():
+        if m in w and m in history[-gap:]:
+            w[m] = 0.0
     recent_q = sum(1 for m in history[-3:] if COUNSELOR_MOVES.get(m, {}).get("question"))
     if recent_q >= 2:
         for k in w:

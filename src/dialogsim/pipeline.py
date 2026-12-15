@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -81,7 +82,7 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
         speaker = director.first_speaker
 
     corr_left = (correction or {}).get("turns", 0)
-    double = False
+    double, couns_note = False, ""
     typo_rate = float((persona.idiolect or {}).get("typo_rate", 0) or 0)
     while len(turns) < 400:
         if len(turns) - summarized_upto > cfg.summary_every:
@@ -95,6 +96,16 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             note = "\n".join(x for x in (director.client_note(double), corr) if x)
             text, meta = client.step(turns, summary, note, director.scene("client"))
             meta["double_text"] = double
+            if sk.modality == "text" and _is_silence(text, meta):
+                # 文字聊天里的沉默是"好几分钟没回"，不是发一个省略号
+                gap = rng.uniform(90, 420)
+                director.elapsed += gap
+                director.log.append(f"client_turn {director.client_turns + 1}: 没有回复（{int(gap)} 秒）")
+                couns_note = f"对方已经大约 {max(1, int(gap // 60))} 分钟没有回复了。"
+                if director.after_client(meta):
+                    break
+                double, speaker = False, "counselor"
+                continue
             if sk.modality == "text" and typo_rate:
                 meta["pre_typo"] = text
                 text = apply_typos(text, typo_rate, rng)
@@ -107,7 +118,9 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             double = director.wants_double_text() and not double
             speaker = "client" if double else "counselor"
         else:
-            note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk, turns[-1] if turns else None), corr) if x)
+            note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk, turns[-1] if turns else None),
+                                          couns_note, corr) if x)
+            couns_note = ""
             text, meta = couns.step(turns, summary, note, director.scene("counselor"), closing=director.closing)
             meta.update(director_note=note, snap=couns.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
@@ -117,6 +130,11 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
                 break
             speaker = "client"
     return turns, director
+
+
+def _is_silence(text: str, meta: dict) -> bool:
+    action = (meta.get("plan") or {}).get("action")
+    return action == "沉默" or bool(re.fullmatch(r"[\s.。…·]*|\[沉默[^\]]*\]", text.strip()))
 
 
 # ------------------------------------------------------------------ critique loop
