@@ -34,6 +34,13 @@ class LLMError(RuntimeError):
     pass
 
 
+class AccountError(LLMError):
+    """余额不足、密钥无效、无权限：之后的每次调用都会同样失败，应当立刻停下并保存进度。"""
+
+
+ACCOUNT_STATUS = {401, 402, 403}
+
+
 @dataclass
 class Route:
     provider: str
@@ -128,6 +135,7 @@ class LLMPool:
         self._mock = MockBackend()
         self._lock = threading.Lock()
         self.usage: dict[str, Usage] = {}
+        self.halted: str | None = None   # 一旦出现账户级错误，所有线程的后续调用立即失败，不再白白发请求
         self.cache_enabled = bool(self.defaults.get("cache", False))
         self.cache_dir = Path(self.defaults.get("cache_dir", ".cache/llm"))
 
@@ -225,10 +233,13 @@ class LLMPool:
     def chat(self, role: str, messages: list[dict], *, task: str = "", json_mode: bool = False, **overrides) -> str:
         """按角色路由调用；返回文本。所有路由都失败时抛 LLMError。"""
         task = task or role
-        errors = []
+        if self.halted:
+            raise AccountError(self.halted)
+        errors, tried, account_fail = [], 0, 0
         for route in self.routes(role):
             if not self._available(route):
                 continue
+            tried += 1
             key = self._cache_key(route, messages, json_mode)
             cached = self._cache_get(key)
             if cached is not None:
@@ -247,10 +258,16 @@ class LLMPool:
                         log.warning("[%s] %s 内容审核拦截，切换下一个路由", role, route.provider)
                         break
                     status = getattr(e, "status_code", None)
-                    if status in (400, 401, 402, 403, 404, 422):
-                        break  # 参数/鉴权/余额/模型名错误：重试无意义
+                    if status in ACCOUNT_STATUS:
+                        account_fail += 1
+                        break
+                    if status in (400, 404, 422):
+                        break  # 参数/模型名错误：重试无意义
                     if attempt < max_retries:
                         time.sleep(min(30, (2**attempt) + random.random()))
+        if tried and account_fail == tried:
+            self.halted = f"账户级错误（余额不足/密钥无效/无权限），已停止所有调用：{errors[-1]}"
+            raise AccountError(self.halted)
         raise LLMError(f"角色 {role} 的所有路由都失败或不可用：\n" + "\n".join(errors[-6:]) if errors else
                        f"角色 {role} 没有可用路由（检查 .env 中的 API key，或使用 --mock）")
 
@@ -265,6 +282,27 @@ class LLMPool:
                 {"role": "user", "content": "上面的输出不是合法 JSON。请只输出修正后的、完整合法的 JSON，不要任何解释或代码块标记。"},
             ]
             return extract_json(self.chat(role, repair, task=task, json_mode=True, **overrides))
+
+    def balances(self) -> dict[str, dict]:
+        """查询配置了 balance_url 的服务商余额（DeepSeek: GET /user/balance）。查询失败返回 {"error": ...}。"""
+        import urllib.error
+        import urllib.request
+
+        out: dict[str, dict] = {}
+        for name, p in self.providers.items():
+            url = p.get("balance_url")
+            if not url or p.get("enabled") is False or not os.environ.get(p.get("api_key_env", "")):
+                continue
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ[p['api_key_env']]}",
+                                                       "Accept": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    out[name] = json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                out[name] = {"error": f"HTTP {e.code}: {e.read()[:200].decode('utf-8', 'replace')}"}
+            except Exception as e:  # noqa: BLE001
+                out[name] = {"error": str(e)[:200]}
+        return out
 
     def usage_report(self) -> dict:
         return {

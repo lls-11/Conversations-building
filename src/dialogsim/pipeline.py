@@ -48,6 +48,7 @@ class RunConfig:
     summary_every: int = 16
     n_candidates: int = 3             # 每句话生成几个候选，按确定性扣分挑一个
     personas_from: str | None = None  # 复用某次运行的来访者画像（同 seed 对比时只改变对话生成这一环）
+    resume: bool = False              # 从 out_dir/partial/ 里保存的断点继续（余额用完、网络中断之后）
 
 
 # ------------------------------------------------------------------ simulation
@@ -78,10 +79,19 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
         if len(turns) > 12:
             summarized_upto = len(turns) - 8
             summary = _summarize(pool, "", turns[:summarized_upto], labels)
-        speaker = "counselor" if turns[-1].speaker == "client" else "client"
-    else:
-        speaker = director.first_speaker
 
+    try:
+        _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, correction, summary, summarized_upto)
+    except Exception as e:
+        e.partial_turns = turns   # 让上层保存断点：已经花钱生成的话轮不丢
+        raise
+    return turns, director
+
+
+def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, correction, summary, summarized_upto) -> None:
+    sk = persona.skeleton
+    labels = sk.speaker_labels
+    speaker = ("counselor" if turns[-1].speaker == "client" else "client") if turns else director.first_speaker
     corr_left = (correction or {}).get("turns", 0)
     double, couns_note = False, ""
     typo_rate = float((persona.idiolect or {}).get("typo_rate", 0) or 0)
@@ -130,7 +140,6 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             if director.after_counselor(meta):
                 break
             speaker = "client"
-    return turns, director
 
 
 def _is_silence(text: str, meta: dict) -> bool:
@@ -238,11 +247,28 @@ def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir:
     ref = load_ref()
     sk = sample_case(cfg.scenario, rng, case_id, seed)
     prof = sample_counselor(cfg.scenario, rng, cfg.counselor_profile)
-    persona = _reuse_persona(cfg.personas_from, case_id, sk) or build_persona(sk, pool, kb, critic=cfg.persona_critic)
+    ckpt = out_dir / "partial" / f"{case_id}.json"
+    saved = json.loads(ckpt.read_text(encoding="utf-8")) if cfg.resume and ckpt.exists() else None
+    if saved:
+        persona = Persona.model_validate(saved["persona"])
+        persona.skeleton = sk
+        log.info("[%s] 从断点继续：已有 %d 轮%s", case_id, len(saved["turns"]), "（对话已完成，只差评审）" if saved.get("done") else "")
+    else:
+        persona = _reuse_persona(cfg.personas_from, case_id, sk) or build_persona(sk, pool, kb, critic=cfg.persona_critic)
+        _save_ckpt(ckpt, persona, [])          # 画像用的是推理模型，最贵的一步，先存下来
 
-    turns, director = simulate(persona, prof, pool, kb, ref, rng, cfg)
-    ended_by, rounds, rollbacks = director.ended_by, [], 0
-    director_log = list(director.log)
+    prefix = [Turn.model_validate(t) for t in saved["turns"]] if saved else None
+    if saved and saved.get("done"):
+        turns, ended_by, director_log = prefix, saved.get("ended_by", ""), saved.get("director_log", [])
+    else:
+        try:
+            turns, director = simulate(persona, prof, pool, kb, ref, rng, cfg, prefix=prefix)
+        except Exception as e:
+            _save_ckpt(ckpt, persona, getattr(e, "partial_turns", prefix or []))
+            raise
+        ended_by, director_log = director.ended_by, list(director.log)
+        _save_ckpt(ckpt, persona, turns, done=True, ended_by=ended_by, director_log=director_log)
+    rounds, rollbacks = [], 0
     for r in range(cfg.max_rounds):
         c = critique(turns, persona, prof, pool, ref, cfg, ended_by)
         rounds.append({"round": r, "p_synthetic": c["judge"]["p_synthetic"], "verdict": c["judge"].get("verdict"),
@@ -271,7 +297,23 @@ def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir:
                    ended_by=ended_by, director_log=director_log, critique_rounds=rounds)
     record = export_record(sess, persona, prof, final, time.time() - t0)
     _write_case(out_dir, sess, persona, record)
+    ckpt.unlink(missing_ok=True)
     return record
+
+
+def _save_ckpt(path: Path, persona: Persona, turns: list[Turn], **extra) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"persona": persona.model_dump(mode="json"), "turns": [t.model_dump(mode="json") for t in turns], **extra}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def completed_ids(out_dir: Path) -> set[str]:
+    p = out_dir / "dialogues.jsonl"
+    if not p.exists():
+        return set()
+    return {json.loads(line)["id"] for line in p.open(encoding="utf-8") if line.strip()}
 
 
 def export_record(sess: Session, persona: Persona, prof: CounselorProfile, final: dict, seconds: float) -> dict:

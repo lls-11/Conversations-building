@@ -3,7 +3,8 @@
   dialogsim sample   --scenario crisis_hotline -n 5            # 只看采样出的个案骨架（不调用模型）
   dialogsim persona  --scenario crisis_hotline --seed 7        # 只构建一个人设
   dialogsim run      --scenario crisis_hotline -n 20 -j 4      # 完整流程，输出到 output/run_时间戳/
-  dialogsim check                                              # 检查各模型 API 能否连通
+  dialogsim check                                              # 检查各模型 API 能否连通，并显示余额
+  dialogsim run ... --out output/x --resume                    # 余额用完/中断后，从断点继续（已完成的个案跳过）
   dialogsim report   output/run_xxx/dialogues.jsonl            # 数据集层面报告（多样性、分布）
   dialogsim calibrate knowledge/exemplars/real/*.jsonl         # 用真实转录稿校准参照分布
   dialogsim blindtest make  --real ... --synthetic ... --out eval/packet_01
@@ -55,22 +56,53 @@ def cmd_persona(args):
     print(p.model_dump_json(indent=1))
 
 
+def _balance_ok(pool, n_cases: int = 0) -> bool:
+    """开跑前查余额。查不到（服务商不支持、网络问题）只提醒不拦；不可用或低于 min_balance 才拦。
+    低于"个案数 × 每例粗估"只提醒：中途用完会存断点，充值后 --resume 即可。"""
+    if pool.force_mock:
+        return True
+    ok = True
+    for name, b in pool.balances().items():
+        if "error" in b:
+            print(f"[余额] {name}: 查询失败（{b['error'][:80]}），继续运行")
+            continue
+        infos = b.get("balance_infos", [])
+        total = sum(float(i.get("total_balance") or 0) for i in infos)
+        print(f"[余额] {name}: " + ("，".join(f"{i.get('total_balance')} {i.get('currency')}" for i in infos) or str(b)))
+        prov = pool.providers.get(name, {})
+        floor, per_case = float(prov.get("min_balance", 0) or 0), float(prov.get("cost_per_case_estimate", 0) or 0)
+        if b.get("is_available") is False or (infos and total < floor):
+            print(f"[余额] {name} 余额不足（低于 {floor}），不开跑。充值后再试。", file=sys.stderr)
+            ok = False
+        elif n_cases and per_case and total < n_cases * per_case:
+            print(f"[余额] 提醒：{n_cases} 个个案粗估需要约 {n_cases * per_case:.0f}，可能跑不完；中途停下会保存断点，充值后加 --resume 继续。")
+    return ok
+
+
 def cmd_run(args):
     from .evaluation import dataset_report
-    from .pipeline import RunConfig, run_case
+    from .llm import AccountError
+    from .pipeline import RunConfig, completed_ids, run_case
     from .rag import KnowledgeBase
 
     pool, kb = _pool(args), KnowledgeBase()
+    if not _balance_ok(pool, args.n):
+        sys.exit(2)
     cfg = RunConfig(scenario=args.scenario, counselor_profile=args.counselor, persona_critic=not args.no_critic,
                     max_rounds=max(args.rounds, 2 if args.polish else 0), accept_p=args.accept_p,
                     fidelity=not args.no_fidelity, revise=args.polish, max_rollbacks=1 if args.polish else 0,
-                    personas_from=args.personas)
+                    personas_from=args.personas, resume=args.resume)
+    if args.resume and not args.out:
+        sys.exit("--resume 需要同时给出 --out（要继续的那个输出目录）")
     out = Path(args.out) if args.out else ROOT / "output" / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "run_config.json").write_text(json.dumps({**cfg.__dict__, "n": args.n, "seed": args.seed, "mock": args.mock},
                                                     ensure_ascii=False, indent=1), encoding="utf-8")
-    seeds = [args.seed + i for i in range(args.n)]
-    ok = 0
+    done = completed_ids(out) if args.resume else set()
+    seeds = [s for s in (args.seed + i for i in range(args.n)) if f"{args.scenario}_{s}" not in done]
+    if done:
+        print(f"[继续] 已完成 {len(done)} 个，跳过；剩余 seed：{seeds}")
+    ok, halted = 0, None
     with ThreadPoolExecutor(max_workers=args.jobs) as ex:
         futs = {ex.submit(run_case, f"{args.scenario}_{s}", s, pool, kb, out, cfg): s for s in seeds}
         for fut in as_completed(futs):
@@ -79,14 +111,27 @@ def cmd_run(args):
                 rec = fut.result()
                 ok += 1
                 print(f"[ok] seed={s} turns={len(rec['turns'])} p_synthetic={rec['quality']['p_synthetic']:.2f} ({rec['seconds']}s)")
+            except AccountError as e:
+                halted = str(e)
+                print(f"[stop] seed={s}: {str(e)[:200]}", file=sys.stderr)
+                for f in futs:      # 还没开始的不再启动；正在跑的会在下一次调用时立即停下并存断点
+                    f.cancel()
             except Exception as e:  # noqa: BLE001
                 logging.exception("seed=%s 失败", s)
                 print(f"[fail] seed={s}: {e}", file=sys.stderr)
-    (out / "usage.json").write_text(json.dumps(pool.usage_report(), ensure_ascii=False, indent=1), encoding="utf-8")
-    if ok:
+    usage_path = out / "usage.json"
+    usage = pool.usage_report()
+    if args.resume and usage_path.exists():   # 断点续跑：把这次的用量记在之前的旁边，不覆盖
+        usage = {"previous": json.loads(usage_path.read_text(encoding="utf-8")), "this_run": usage}
+    usage_path.write_text(json.dumps(usage, ensure_ascii=False, indent=1), encoding="utf-8")
+    if ok or done:
         rep = dataset_report([out / "dialogues.jsonl"])
         (out / "dataset_report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=dict), encoding="utf-8")
-    print(f"完成 {ok}/{args.n}，输出目录：{out}")
+    print(f"完成 {ok}/{len(seeds)}（此前已完成 {len(done)}），输出目录：{out}")
+    if halted:
+        partial = sorted(p.name for p in (out / "partial").glob("*.json")) if (out / "partial").exists() else []
+        print(f"因账户错误停止。断点已保存：{partial}\n充值/修好密钥后，用同样的参数加 --resume 继续。", file=sys.stderr)
+        sys.exit(3)
 
 
 def cmd_check(args):
@@ -94,6 +139,7 @@ def cmd_check(args):
     import os
 
     pool = _pool(args)
+    _balance_ok(pool)
     seen = set()
     for role, routes in pool.cfg.get("roles", {}).items():
         for r in routes:
@@ -136,7 +182,7 @@ def cmd_calibrate(args):
 def cmd_compare(args):
     from .evaluation import compare_runs, flag_tally
 
-    res = compare_runs(_pool(args), args.a, args.b)
+    res = compare_runs(_pool(args), args.a, args.b, save_to=args.out)
     res["flags_A"], res["flags_B"] = flag_tally(args.a), flag_tally(args.b)
     text = json.dumps(res, ensure_ascii=False, indent=1)
     if args.out:
@@ -190,6 +236,7 @@ def main(argv=None):
     p.add_argument("--no-critic", action="store_true")
     p.add_argument("--no-fidelity", action="store_true")
     p.add_argument("--personas", help="复用某次运行输出目录里的来访者画像（同 seed 对比用）")
+    p.add_argument("--resume", action="store_true", help="从 --out 目录里的断点继续；已完成的个案跳过")
     p.add_argument("--out", default=None)
     p.set_defaults(func=cmd_run)
 

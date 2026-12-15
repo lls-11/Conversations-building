@@ -8,6 +8,9 @@
 providers:
   deepseek:
     base_url: https://api.deepseek.com
+    balance_url: https://api.deepseek.com/user/balance   # 开跑前查余额
+    min_balance: 1.0               # 低于这个数（元）不开跑
+    cost_per_case_estimate: 2.0    # 粗估：v3 三个案例约 10 元；v4 起 token 减半但候选变多。余额低于 n×此值时提醒
     api_key_env: DEEPSEEK_API_KEY
     supports_json_mode: true
   mock:

@@ -51,7 +51,7 @@ dialogsim check
 dialogsim check --config configs/providers.deepseek_only.yaml
 ```
 
-每个配置过的模型各发一条极短请求，输出 `[通过]` / `[失败]` / `[跳过]`。
+先显示余额（配置了 `balance_url` 的服务商，DeepSeek 已配好），再给每个配置过的模型各发一条极短请求，输出 `[通过]` / `[失败]` / `[跳过]`。
 
 ## 4. 运行
 
@@ -68,6 +68,18 @@ dialogsim run --scenario counseling_session -n 2 -j 1 -v
 常用参数：`-n` 场数、`-j` 并行数、`--counselor hotline_novice` 指定咨询师画像、`--polish` 打开"评审-修订-回滚"循环（默认关闭：贵 2-3 倍，逐句修订还会让上下文接不上，见 docs/03）、`--no-fidelity` 跳过一致性审核、`--no-critic` 跳过人设审核。
 
 结果在 `output/run_时间戳/`：先读 `transcripts/*.txt`，再看 `usage.json` 估算成本。一场 60 轮左右的会谈约 140-170 次调用。
+
+### 余额用完、网络中断怎么办
+
+- `run` 开跑前会查余额：低于 `min_balance`（默认 1 元）不开跑；低于"场数 × `cost_per_case_estimate`"只提醒。两个数都在 `providers*.yaml` 的服务商下面改。
+- 运行中出现余额不足、密钥无效（401/402/403）：所有并行任务立刻停下，不再继续发请求。每个个案已经生成的人设和话轮都存在 `输出目录/partial/`。
+- 充值后用**同样的参数**加 `--resume` 继续：已完成的个案跳过，未完成的从断点往下接着生成（不是从头重来）；对话已经生成完、只差评审的，直接做评审。
+
+```bash
+dialogsim run --config configs/providers.deepseek_only.yaml --scenario crisis_hotline -n 2 --seed 101 --out output/v5_crisis --resume
+```
+
+- `compare` 每比完一对就写进 `结果文件.progress.jsonl`，再跑一次会跳过已经比过的。
 
 ## 常见问题
 

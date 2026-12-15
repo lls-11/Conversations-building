@@ -442,3 +442,40 @@ def test_v5_text_time_model_fits_a_session():
         totals.append(d.elapsed / 60)
     assert sorted(totals)[10] < 50          # 中位数：60 轮用不完 50 分钟
     assert worst < 6 * 60
+
+
+# ---------------------------------------------------------------- 余额用完/中断：立即停下、存断点、能继续
+def test_account_error_halts_saves_checkpoint_and_resumes(tmp_path, kb):
+    from dialogsim.llm import AccountError
+
+    class Broke(Exception):
+        status_code = 402
+
+    pool = LLMPool("configs/providers.yaml", mock=True)
+    real = pool._call_route
+    calls = {"n": 0}
+
+    def flaky(role, route, messages, **kw):
+        calls["n"] += 1
+        if calls["n"] > 60:
+            raise Broke("Insufficient Balance")
+        return real(role, route, messages, **kw)
+
+    pool._call_route = flaky
+    cfg = RunConfig(scenario="crisis_hotline", fidelity=False)
+    with pytest.raises(AccountError):
+        run_case("crisis_hotline_7", 7, pool, kb, tmp_path, cfg)
+    # 之后的调用立刻失败，不再发请求
+    n = calls["n"]
+    with pytest.raises(AccountError):
+        pool.chat("client_speak", [{"role": "user", "content": "x"}])
+    assert calls["n"] == n
+    ckpt = json.loads((tmp_path / "partial" / "crisis_hotline_7.json").read_text(encoding="utf-8"))
+    assert ckpt["persona"] and len(ckpt["turns"]) > 0 and not ckpt.get("done")
+    saved_turns = [t["text"] for t in ckpt["turns"]]
+
+    pool2 = LLMPool("configs/providers.yaml", mock=True)
+    rec = run_case("crisis_hotline_7", 7, pool2, kb, tmp_path, RunConfig(scenario="crisis_hotline", fidelity=False, resume=True))
+    assert [t["text"] for t in rec["turns"][: len(saved_turns)]] == saved_turns   # 接着断点往下，不是重来
+    assert len(rec["turns"]) > len(saved_turns)
+    assert not (tmp_path / "partial" / "crisis_hotline_7.json").exists()

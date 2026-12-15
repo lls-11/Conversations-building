@@ -64,8 +64,11 @@ def compare_pair(pool, rec_a: dict, rec_b: dict) -> dict:
     return {"id": rec_a["id"], "result": result, "votes": votes, "details": details}
 
 
-def compare_runs(pool, dirs_a: list[str | Path], dirs_b: list[str | Path]) -> dict:
-    """两个版本（各自一个或多个输出目录）按个案 id 配对比较。"""
+def compare_runs(pool, dirs_a: list[str | Path], dirs_b: list[str | Path], save_to: str | Path | None = None) -> dict:
+    """两个版本（各自一个或多个输出目录）按个案 id 配对比较。
+
+    给了 save_to 时每比完一对就写一次（中途余额用完不丢结果），再次运行会跳过已经比过的个案。
+    """
     def load(dirs):
         out = {}
         for d in dirs:
@@ -76,7 +79,19 @@ def compare_runs(pool, dirs_a: list[str | Path], dirs_b: list[str | Path]) -> di
         return out
     A, B = load(dirs_a), load(dirs_b)
     pairs = [(A[k], B[k]) for k in sorted(set(A) & set(B))]
-    results = [compare_pair(pool, a, b) for a, b in pairs]
+    prog = Path(f"{save_to}.progress.jsonl") if save_to else None
+    results: list[dict] = []
+    if prog and prog.exists():
+        results = [json.loads(x) for x in prog.read_text(encoding="utf-8").splitlines() if x.strip()]
+    have = {r["id"] for r in results}
+    for a, b in pairs:
+        if a["id"] in have:
+            continue
+        r = compare_pair(pool, a, b)
+        results.append(r)
+        if prog:
+            with prog.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
     tally = Counter(r["result"] for r in results)
 
     def summ(recs):
