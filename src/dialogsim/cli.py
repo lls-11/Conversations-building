@@ -1,0 +1,168 @@
+"""命令行入口。
+
+  dialogsim sample   --scenario crisis_hotline -n 5            # 只看采样出的个案骨架（不调用模型）
+  dialogsim persona  --scenario crisis_hotline --seed 7        # 只构建一个人设
+  dialogsim run      --scenario crisis_hotline -n 20 -j 4      # 完整流程，输出到 output/run_时间戳/
+  dialogsim report   output/run_xxx/dialogues.jsonl            # 数据集层面报告（多样性、分布）
+  dialogsim calibrate knowledge/exemplars/real/*.jsonl         # 用真实转录稿校准参照分布
+  dialogsim blindtest make  --real ... --synthetic ... --out eval/packet_01
+  dialogsim blindtest score --key eval/packet_01/answer_key.csv --ratings r1.csv r2.csv
+  加 --mock 可在没有任何 API key 的情况下跑通流程（输出是占位内容）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import random
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _pool(args):
+    from .llm import LLMPool
+
+    return LLMPool(ROOT / "configs" / "providers.yaml", mock=args.mock)
+
+
+def cmd_sample(args):
+    from .sampling import sample_case, sample_counselor
+
+    for i in range(args.n):
+        seed = args.seed + i
+        rng = random.Random(seed)
+        sk = sample_case(args.scenario, rng, f"case_{seed}", seed)
+        prof = sample_counselor(args.scenario, rng)
+        print(json.dumps({"skeleton": sk.model_dump(), "counselor": prof.id}, ensure_ascii=False, indent=1))
+
+
+def cmd_persona(args):
+    from .persona import build_persona
+    from .rag import KnowledgeBase
+    from .sampling import sample_case
+
+    rng = random.Random(args.seed)
+    sk = sample_case(args.scenario, rng, f"case_{args.seed}", args.seed)
+    p = build_persona(sk, _pool(args), KnowledgeBase(), critic=not args.no_critic)
+    print(p.model_dump_json(indent=1))
+
+
+def cmd_run(args):
+    from .evaluation import dataset_report
+    from .pipeline import RunConfig, run_case
+    from .rag import KnowledgeBase
+
+    pool, kb = _pool(args), KnowledgeBase()
+    cfg = RunConfig(scenario=args.scenario, counselor_profile=args.counselor, persona_critic=not args.no_critic,
+                    max_rounds=args.rounds, accept_p=args.accept_p, fidelity=not args.no_fidelity)
+    out = Path(args.out) if args.out else ROOT / "output" / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "run_config.json").write_text(json.dumps({**cfg.__dict__, "n": args.n, "seed": args.seed, "mock": args.mock},
+                                                    ensure_ascii=False, indent=1), encoding="utf-8")
+    seeds = [args.seed + i for i in range(args.n)]
+    ok = 0
+    with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = {ex.submit(run_case, f"{args.scenario}_{s}", s, pool, kb, out, cfg): s for s in seeds}
+        for fut in as_completed(futs):
+            s = futs[fut]
+            try:
+                rec = fut.result()
+                ok += 1
+                print(f"[ok] seed={s} turns={len(rec['turns'])} p_synthetic={rec['quality']['p_synthetic']:.2f} ({rec['seconds']}s)")
+            except Exception as e:  # noqa: BLE001
+                logging.exception("seed=%s 失败", s)
+                print(f"[fail] seed={s}: {e}", file=sys.stderr)
+    (out / "usage.json").write_text(json.dumps(pool.usage_report(), ensure_ascii=False, indent=1), encoding="utf-8")
+    if ok:
+        rep = dataset_report([out / "dialogues.jsonl"])
+        (out / "dataset_report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=dict), encoding="utf-8")
+    print(f"完成 {ok}/{args.n}，输出目录：{out}")
+
+
+def cmd_report(args):
+    from .evaluation import dataset_report
+
+    print(json.dumps(dataset_report(args.paths), ensure_ascii=False, indent=1, default=dict))
+
+
+def cmd_calibrate(args):
+    from .evaluation import calibrate
+
+    print(json.dumps(calibrate(args.paths), ensure_ascii=False, indent=1))
+
+
+def cmd_blindtest(args):
+    from .evaluation import make_blind_packet, score_blind_test
+
+    if args.action == "make":
+        p = make_blind_packet(args.real, args.synthetic, Path(args.out), n_each=args.n, seed=args.seed)
+        print(f"盲测包已生成：{p}（answer_key.csv 不要发给评审专家）")
+    else:
+        print(json.dumps(score_blind_test(args.key, args.ratings), ensure_ascii=False, indent=1))
+
+
+def main(argv=None):
+    load_dotenv(ROOT / ".env")
+    ap = argparse.ArgumentParser(prog="dialogsim", description="心理危机/咨询对话合成工作流")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--mock", action="store_true", help="使用离线假模型跑通流程（无需 API key）")
+    common.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("sample", parents=[common])
+    p.add_argument("--scenario", default="crisis_hotline")
+    p.add_argument("-n", type=int, default=3)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_sample)
+
+    p = sub.add_parser("persona", parents=[common])
+    p.add_argument("--scenario", default="crisis_hotline")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--no-critic", action="store_true")
+    p.set_defaults(func=cmd_persona)
+
+    p = sub.add_parser("run", parents=[common])
+    p.add_argument("--scenario", default="crisis_hotline", choices=["crisis_hotline", "counseling_session"])
+    p.add_argument("-n", type=int, default=1)
+    p.add_argument("-j", "--jobs", type=int, default=2)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--counselor", default=None, help="指定咨询师画像 id（见 configs/counselor_profiles.yaml）")
+    p.add_argument("--rounds", type=int, default=2, help="评审-修订轮数")
+    p.add_argument("--accept-p", type=float, default=0.35)
+    p.add_argument("--no-critic", action="store_true")
+    p.add_argument("--no-fidelity", action="store_true")
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("report", parents=[common])
+    p.add_argument("paths", nargs="+")
+    p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("calibrate", parents=[common])
+    p.add_argument("paths", nargs="+")
+    p.set_defaults(func=cmd_calibrate)
+
+    p = sub.add_parser("blindtest", parents=[common])
+    p.add_argument("action", choices=["make", "score"])
+    p.add_argument("--real", nargs="*", default=[])
+    p.add_argument("--synthetic", nargs="*", default=[])
+    p.add_argument("--out", default="eval/packet")
+    p.add_argument("-n", type=int, default=10)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--key")
+    p.add_argument("--ratings", nargs="*", default=[])
+    p.set_defaults(func=cmd_blindtest)
+
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,140 @@
+"""导演：控制会谈的"非理想路径"。
+
+它不写台词，只做三件事：
+  1. 在预定话轮把事件（沉默、哭、试探、门把手式披露……）注入来访者的私有状态；咨询师看不到。
+  2. 给双方各自的"时间感"（已通话多久），在接近目标长度时按抽样到的结局类型引导收尾。
+  3. 判断何时结束（包括来电者突然挂断这种不对称结局）。
+"""
+from __future__ import annotations
+
+import random
+
+from ..schema import CaseSkeleton, Turn
+
+ENDINGS = {
+    "达成初步安全计划": {"counselor": "时间不短了。和对方一起做一个简单的安全计划（让对方自己说出能做什么、能找谁），确认今晚怎么过，然后收尾。",
+                   "client": "对方在问你接下来怎么办。你愿意配合一部分，但有些地方你做不到或者不确定。"},
+    "情绪缓和后自然结束": {"counselor": "对方情绪比刚才平稳一些了，可以开始自然地收尾，告诉对方可以再打来。",
+                    "client": "你比刚打来时稍微平静了一点点（不是好了），差不多想挂了。"},
+    "来电者突然挂断": {"client": "你突然不想再说了——可能是被对方某句话刺到，也可能是觉得说了也没用。这一轮只说很短一句（或者不说），然后挂断。",
+                "abrupt": True},
+    "转介到医院或当地资源": {"counselor": "建议对方去医院精神科或心理科、或者当地可用的资源，说得具体一些，听听对方的顾虑，然后收尾。",
+                     "client": "对方建议你去医院或找别的地方。你有自己的顾虑（钱、时间、怕被知道、怕被说有病），会说出来。"},
+    "启动紧急干预流程": {"counselor": "风险很高：按机构流程确认对方现在的位置和身边有没有人，告诉对方你需要联系紧急服务或家属，尽量让对方别挂电话。",
+                   "client": "对方说要联系别人来帮你。你的反应很复杂：可能抗拒、生气、害怕，也可能某种程度上松了口气。"},
+    "来电者敷衍或拒绝继续": {"client": "你不太想聊了，回答越来越敷衍，想找个借口结束。", "counselor": "对方似乎不想继续了。尊重这一点，简短地收尾，留个门。"},
+    "约定再次来电": {"counselor": "开始收尾，问问对方愿不愿意之后再打来，约个大概时间。", "client": "你可能还会再打，但不想答应得太死。"},
+    "到时间自然结束": {"counselor": "时间快到了，自然地收尾，可以简短提一下下次。", "client": "快到时间了，你还有点话没说完。"},
+    "布置家庭作业后结束": {"counselor": "时间快到了，和对方商量一个这周可以试试的小练习，然后结束。", "client": "对方在说要做的练习。你嘴上答应，心里不太确定会不会做。"},
+    "来访者提前想结束": {"client": "你想提前结束今天的咨询，找了个理由（有事、累了、不想说了）。", "counselor": "对方想提前结束。尊重并简短地确认一下原因，然后结束。"},
+    "会谈出现张力未解决": {"client": "你对咨询师刚才或之前的某个说法有点不满，这点情绪没有被化解，你带着它结束。",
+                   "counselor": "时间到了。你注意到对方有些不满，简单点一下，但只能先结束。"},
+    "约定下次讨论某个话题": {"counselor": "时间快到了，和对方约定下次接着谈今天没谈完的那个话题。", "client": "快结束了，你想下次再说那个没说完的事。"},
+}
+
+
+class Director:
+    def __init__(self, sk: CaseSkeleton, rng: random.Random):
+        self.sk, self.rng = sk, rng
+        self.target = sk.session.target_client_turns
+        self.ending = sk.session.ending_type
+        self.cfg = ENDINGS.get(self.ending, {})
+        self.client_turns = 0
+        self.elapsed = 0.0
+        self.closing = False
+        self.closing_left = 0
+        self.wants_end_streak = 0
+        self.ended_by = ""
+        self.log: list[str] = []
+        self.abrupt_at = int(self.target * rng.uniform(0.5, 0.95)) if self.cfg.get("abrupt") else None
+
+    # ---- 先手：电话/面谈由咨询师先开口；文字聊天由来访者先发消息
+    @property
+    def first_speaker(self) -> str:
+        return "client" if self.sk.modality == "text" else "counselor"
+
+    def resume_from(self, turns: list[Turn]) -> None:
+        self.client_turns = sum(1 for t in turns if t.speaker == "client")
+        self.elapsed = turns[-1].t_start + 5 if turns else 0.0
+        for e in self.sk.session.events:
+            e.fired = e.at_turn <= self.client_turns
+
+    def _minutes(self) -> int:
+        return int(self.elapsed // 60)
+
+    def scene(self, side: str) -> str:
+        m = self._minutes()
+        base = f"已经进行了大约 {m} 分钟" if m else "刚刚开始"
+        if side == "counselor" and self.closing:
+            base += "（你正在收尾）"
+        return base
+
+    def client_note(self) -> str:
+        n = self.client_turns + 1  # 即将说出的这一轮
+        notes = []
+        if n == 1:
+            if self.sk.modality == "text":
+                notes.append(f"这是你发出的第一条消息。你为什么现在来找（{self.sk.call_motive}），决定了你怎么开口。")
+            else:
+                notes.append(f"刚接通，对方说了开场白，这是你的第一句话。你为什么现在打来/来（{self.sk.call_motive}），决定了你怎么开口。")
+        for e in self.sk.session.events:
+            if not e.fired and e.at_turn <= n:
+                e.fired = True
+                notes.append(e.note)
+                self.log.append(f"client_turn {n}: 事件 {e.name}")
+        if self.abrupt_at is not None and n >= self.abrupt_at:
+            notes.append(self.cfg["client"])
+            self.log.append(f"client_turn {n}: 突然挂断")
+        elif self.closing and self.cfg.get("client"):
+            notes.append(self.cfg["client"])
+        return "\n".join(notes)
+
+    def counselor_note(self, n_turns_so_far: int = -1) -> str:
+        if n_turns_so_far == 0:
+            if self.sk.scenario == "crisis_hotline":
+                return "电话刚接通，这是你的第一句话：按机构规定的开场白接听。"
+            return "会谈刚开始，这是你的第一句话。" + ("" if self.sk.session.session_index == "1" else "（这不是第一次见面，可以自然地接上次）")
+        if self.closing and self.cfg.get("counselor"):
+            return "收尾提示：" + self.cfg["counselor"]
+        return ""
+
+    def advance_time(self, turn: Turn, modality: str) -> None:
+        n = len(turn.text)
+        action = (turn.meta.get("plan") or {}).get("action", "")
+        if modality == "text":
+            dt = n / (1.5 if turn.speaker == "client" else 2.5) + self.rng.uniform(5, 50)
+        else:
+            dt = n / 4.0 + self.rng.uniform(0.5, 3)
+        if action in ("沉默",) or "[沉默" in turn.text:
+            silence = self.rng.uniform(5, 40)
+            turn.meta["silence_sec"] = round(silence)
+            dt += silence
+        turn.t_start = round(self.elapsed, 1)
+        self.elapsed += dt
+
+    def after_client(self, meta: dict) -> bool:
+        """返回 True 表示会谈到此结束。"""
+        self.client_turns += 1
+        plan = meta.get("plan", {})
+        if self.abrupt_at is not None and self.client_turns >= self.abrupt_at:
+            self.ended_by = "client_hangup"
+            return True
+        self.wants_end_streak = self.wants_end_streak + 1 if plan.get("wants_to_end") else 0
+        if not self.closing and (self.client_turns >= round(self.target * 0.85) or self.wants_end_streak >= 2):
+            self.closing, self.closing_left = True, self.rng.randint(2, 4)
+            self.log.append(f"client_turn {self.client_turns}: 进入收尾（{self.ending}）")
+        if self.client_turns >= int(self.target * 1.5):
+            self.ended_by = "hard_cap"
+            return True
+        return False
+
+    def after_counselor(self, meta: dict) -> bool:
+        if meta.get("plan", {}).get("close_now") and not self.closing and self.client_turns >= max(6, self.target * 0.5):
+            self.closing, self.closing_left = True, self.rng.randint(1, 3)
+            self.log.append(f"client_turn {self.client_turns}: 咨询师开始收尾")
+        if self.closing:
+            self.closing_left -= 1
+            if self.closing_left <= 0:
+                self.ended_by = "closed"
+                return True
+        return False

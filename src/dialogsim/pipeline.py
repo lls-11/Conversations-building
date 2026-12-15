@@ -1,0 +1,241 @@
+"""主工作流：采样 → 人设 → 信息不对称模拟 → 统计+判别+一致性评审 → 修订/回滚重演 → 导出。
+
+为什么是"工作流"而不是一个自主智能体？——数据生成要的是可控、可复现、可调试、成本可预期：
+每一步做什么由代码决定，LLM 只在每一步内部做判断和生成。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import random
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .agents import ClientAgent, CounselorAgent, Director
+from .agents.common import format_turns, modality_rules
+from .critique import dialogue_stats, load_ref, revise_turn, run_fidelity, run_judge, stats_flags, summarize_for_judge
+from .critique.judge import flags_brief
+from .llm import LLMPool
+from .persona import build_persona, idiolect_text
+from .prompts import render
+from .rag import KnowledgeBase
+from .render import apply_typos, render_transcript
+from .sampling import sample_case, sample_counselor
+from .schema import CounselorProfile, Persona, Session, Turn
+
+log = logging.getLogger(__name__)
+_WRITE_LOCK = threading.Lock()
+MODALITY_LABEL = {"phone": "电话录音转写", "text": "文字聊天记录", "face_to_face": "面谈录音转写", "video": "视频会谈转写"}
+
+
+@dataclass
+class RunConfig:
+    scenario: str = "crisis_hotline"
+    counselor_profile: str | None = None
+    persona_critic: bool = True
+    max_rounds: int = 2               # 评审-修订轮数
+    max_rollbacks: int = 1            # 轨迹问题最多回滚重演次数
+    accept_p: float = 0.35            # 判别器认为"合成概率"低于此值即接受
+    fidelity: bool = True
+    summary_every: int = 16
+
+
+# ------------------------------------------------------------------ simulation
+def _summarize(pool: LLMPool, previous: str, new_turns: list[Turn], labels: dict) -> str:
+    return pool.chat("summarize", render("summarize", previous=previous or "（无）",
+                                         new_turns=format_turns(new_turns, labels)), task="summarize").strip()
+
+
+def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: KnowledgeBase, ref: dict, rng: random.Random,
+             cfg: RunConfig, *, prefix: list[Turn] | None = None, correction: dict | None = None) -> tuple[list[Turn], Director]:
+    sk = persona.skeleton
+    labels = sk.speaker_labels
+    client = ClientAgent(persona, pool, kb, ref, rng)
+    couns = CounselorAgent(prof, sk.scenario, sk.modality, labels, sk.session.session_index, pool, kb, ref, rng)
+    director = Director(sk, rng)
+    turns: list[Turn] = [t.model_copy(deep=True) for t in (prefix or [])]
+    summary, summarized_upto = "", 0
+
+    if turns:  # 从断点恢复
+        director.resume_from(turns)
+        last_c = next((t for t in reversed(turns) if t.speaker == "client"), None)
+        last_k = next((t for t in reversed(turns) if t.speaker == "counselor"), None)
+        if last_c and "snap" in last_c.meta:
+            client.restore(last_c.meta["snap"])
+        if last_k and "snap" in last_k.meta:
+            couns.restore(last_k.meta["snap"])
+        if len(turns) > 12:
+            summarized_upto = len(turns) - 8
+            summary = _summarize(pool, "", turns[:summarized_upto], labels)
+        speaker = "counselor" if turns[-1].speaker == "client" else "client"
+    else:
+        speaker = director.first_speaker
+
+    corr_left = (correction or {}).get("turns", 0)
+    typo_rate = float((persona.idiolect or {}).get("typo_rate", 0) or 0)
+    while len(turns) < 400:
+        if len(turns) - summarized_upto > cfg.summary_every:
+            summary = _summarize(pool, summary, turns[summarized_upto: len(turns) - 8], labels)
+            summarized_upto = len(turns) - 8
+        corr = ""
+        if corr_left > 0:
+            corr = (correction or {}).get(speaker, "")
+            corr_left -= 1
+        if speaker == "client":
+            note = "\n".join(x for x in (director.client_note(), corr) if x)
+            text, meta = client.step(turns, summary, note, director.scene("client"))
+            if sk.modality == "text" and typo_rate:
+                meta["pre_typo"] = text
+                text = apply_typos(text, typo_rate, rng)
+            meta.update(director_note=note, snap=client.snapshot())
+            t = Turn(idx=len(turns) + 1, speaker="client", text=text, meta=meta)
+            director.advance_time(t, sk.modality)
+            turns.append(t)
+            if director.after_client(meta):
+                break
+            speaker = "counselor"
+        else:
+            note = "\n".join(x for x in (director.counselor_note(len(turns)), corr) if x)
+            text, meta = couns.step(turns, summary, note, director.scene("counselor"))
+            meta.update(director_note=note, snap=couns.snapshot())
+            t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
+            director.advance_time(t, sk.modality)
+            turns.append(t)
+            if director.after_counselor(meta):
+                break
+            speaker = "client"
+    return turns, director
+
+
+# ------------------------------------------------------------------ critique loop
+def critique(turns: list[Turn], persona: Persona, prof: CounselorProfile, pool: LLMPool, ref: dict, cfg: RunConfig,
+             ended_by: str) -> dict:
+    sk = persona.skeleton
+    st = dialogue_stats(turns)
+    sflags = stats_flags(st, ref, sk.modality)
+    transcript = render_transcript(turns, sk.speaker_labels, sk.modality, ended_by=ended_by)
+    judge = run_judge(pool, transcript, len(turns), sk.scenario_label, MODALITY_LABEL.get(sk.modality, sk.modality),
+                      summarize_for_judge(st, sflags, ref))
+    fid = run_fidelity(pool, persona, prof, transcript, len(turns)) if cfg.fidelity else {"flags": []}
+    return {"stats": st, "stats_flags": sflags, "judge": judge, "fidelity": fid,
+            "flags": sflags + judge["flags"] + fid["flags"]}
+
+
+def _speaker_desc(turn: Turn, persona: Persona, prof: CounselorProfile) -> tuple[str, object]:
+    if turn.speaker == "client":
+        d = persona.skeleton.demographics
+        return (f"{persona.skeleton.speaker_labels['client']}，{d.age}岁{d.gender}，{d.region}{d.urbanicity}，{d.education}，{d.occupation}",
+                idiolect_text(persona))
+    return prof.label, {"口头禅": prof.catchphrases, "习惯": prof.habits}
+
+
+def revise_local(turns: list[Turn], flags: list[dict], persona: Persona, prof: CounselorProfile, pool: LLMPool) -> list[int]:
+    sk = persona.skeleton
+    by_turn: dict[int, list[dict]] = {}
+    for f in flags:
+        if f["scope"] == "local":
+            for i in f["turn_ids"]:
+                by_turn.setdefault(i, []).append(f)
+    changed = []
+    for idx in sorted(by_turn):
+        t = turns[idx - 1]
+        desc, style = _speaker_desc(t, persona, prof)
+        new = revise_turn(pool, turns, idx, by_turn[idx], sk.speaker_labels, desc, style,
+                          modality_rules(sk.modality, t.speaker, persona.idiolect)).strip()
+        if new and new != t.text:
+            t.meta.setdefault("revisions", []).append({"before": t.text, "flags": [f["tell_id"] for f in by_turn[idx]]})
+            t.text = new
+            changed.append(idx)
+    return changed
+
+
+def _correction_from(flags: list[dict]) -> dict:
+    hints = "；".join(dict.fromkeys(f["fix_hint"] for f in flags if f["fix_hint"]))[:400]
+    return {"turns": 8, "client": f"（督导提醒：之前的走向不够真实——{hints}。接下来按这个人真实的样子来。）",
+            "counselor": f"（督导提醒：{hints}）"}
+
+
+# ------------------------------------------------------------------ case runner
+def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir: Path, cfg: RunConfig) -> dict:
+    t0 = time.time()
+    rng = random.Random(seed)
+    ref = load_ref()
+    sk = sample_case(cfg.scenario, rng, case_id, seed)
+    prof = sample_counselor(cfg.scenario, rng, cfg.counselor_profile)
+    persona = build_persona(sk, pool, kb, critic=cfg.persona_critic)
+
+    turns, director = simulate(persona, prof, pool, kb, ref, rng, cfg)
+    ended_by, rounds, rollbacks = director.ended_by, [], 0
+    director_log = list(director.log)
+    for r in range(cfg.max_rounds):
+        c = critique(turns, persona, prof, pool, ref, cfg, ended_by)
+        rounds.append({"round": r, "p_synthetic": c["judge"]["p_synthetic"], "overall": c["judge"]["overall"],
+                       "fidelity_score": c["fidelity"].get("score"), "flags": c["flags"], "stats": c["stats"]})
+        local = [f for f in c["flags"] if f["scope"] == "local" and f["turn_ids"]]
+        traj = [f for f in c["flags"] if f["scope"] == "trajectory" and f["turn_ids"]]
+        if c["judge"]["p_synthetic"] <= cfg.accept_p and not local and not traj:
+            break
+        if traj and rollbacks < cfg.max_rollbacks:
+            k = min(min(f["turn_ids"]) for f in traj)
+            k = max(2, k)
+            log.info("[%s] 第 %d 轮：从话轮 %d 回滚重演（%s）", case_id, r, k, flags_brief(traj))
+            turns, director = simulate(persona, prof, pool, kb, ref, rng, cfg, prefix=turns[: k - 1], correction=_correction_from(traj))
+            ended_by = director.ended_by
+            director_log += [f"rollback@{k}"] + director.log
+            rollbacks += 1
+            continue
+        changed = revise_local(turns, local, persona, prof, pool)
+        rounds[-1]["revised_turns"] = changed
+    final = critique(turns, persona, prof, pool, ref, cfg, ended_by)
+
+    sess = Session(case_id=case_id, scenario=sk.scenario, modality=sk.modality, counselor_profile_id=prof.id, turns=turns,
+                   ended_by=ended_by, director_log=director_log, critique_rounds=rounds)
+    record = export_record(sess, persona, prof, final, time.time() - t0)
+    _write_case(out_dir, sess, persona, record)
+    return record
+
+
+def export_record(sess: Session, persona: Persona, prof: CounselorProfile, final: dict, seconds: float) -> dict:
+    sk = persona.skeleton
+    turns_out = []
+    for t in sess.turns:
+        plan = t.meta.get("plan", {})
+        ann = {"director_note": t.meta.get("director_note") or None}
+        if t.speaker == "client":
+            ann.update(action=plan.get("action"), perception=plan.get("perception"), state=t.meta.get("state"),
+                       revealed=plan.get("reveal_fact_ids"), explicitness=plan.get("explicitness"))
+        else:
+            ann.update(intent=plan.get("intent"), noticed=plan.get("noticed"), injected_error=t.meta.get("injected_error"),
+                       risk_checklist=t.meta.get("risk_checklist"))
+        if t.meta.get("revisions"):
+            ann["revisions"] = t.meta["revisions"]
+        turns_out.append({"idx": t.idx, "speaker": t.speaker, "role_label": sk.speaker_labels[t.speaker], "text": t.text,
+                          "t_start": t.t_start, "silence_sec": t.meta.get("silence_sec"), "annotations": ann})
+    return {
+        "id": sess.case_id, "synthetic": True, "generator": "dialogsim/0.1.0",
+        "scenario": sk.scenario, "modality": sk.modality, "speaker_labels": sk.speaker_labels,
+        "ended_by": sess.ended_by, "ending_type": sk.session.ending_type,
+        "case": {"skeleton": sk.model_dump(), "facts": [f.model_dump() for f in persona.facts],
+                 "formulation": persona.formulation, "self_narrative": persona.self_narrative},
+        "counselor_profile": prof.id,
+        "turns": turns_out,
+        "quality": {"p_synthetic": final["judge"]["p_synthetic"], "judge_overall": final["judge"]["overall"],
+                    "fidelity_score": final["fidelity"].get("score"), "remaining_flags": final["flags"],
+                    "stats": final["stats"], "rounds": len(sess.critique_rounds)},
+        "seconds": round(seconds, 1),
+    }
+
+
+def _write_case(out_dir: Path, sess: Session, persona: Persona, record: dict) -> None:
+    sk = persona.skeleton
+    (out_dir / "personas").mkdir(parents=True, exist_ok=True)
+    (out_dir / "transcripts").mkdir(parents=True, exist_ok=True)
+    (out_dir / "sessions").mkdir(parents=True, exist_ok=True)
+    (out_dir / "personas" / f"{sess.case_id}.json").write_text(persona.model_dump_json(indent=1), encoding="utf-8")
+    (out_dir / "sessions" / f"{sess.case_id}.json").write_text(sess.model_dump_json(indent=1), encoding="utf-8")
+    (out_dir / "transcripts" / f"{sess.case_id}.txt").write_text(
+        render_transcript(sess.turns, sk.speaker_labels, sk.modality, ended_by=sess.ended_by), encoding="utf-8")
+    with _WRITE_LOCK, open(out_dir / "dialogues.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")

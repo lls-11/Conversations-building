@@ -1,0 +1,28 @@
+[project]
+name = "dialogsim"
+version = "0.1.0"
+description = "心理危机/心理咨询对话合成工作流：分层来访者建模 + 信息不对称多智能体模拟 + 对抗式督导评审"
+requires-python = ">=3.10"
+dependencies = [
+  "openai>=1.40",
+  "pydantic>=2.6",
+  "PyYAML>=6.0",
+  "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+dialogsim = "dialogsim.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

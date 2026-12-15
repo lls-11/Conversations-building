@@ -1,0 +1,89 @@
+# =============================================================================
+# 模型 / API 池配置
+# -----------------------------------------------------------------------------
+# 所有 provider 都走 OpenAI 兼容协议（/v1/chat/completions），所以 DeepSeek、
+# 通义千问（百炼 compatible-mode）、硅基流动、OpenRouter、火山方舟、本地 vLLM/Ollama
+# 都用同一套代码调用。
+#
+# roles: 每个"角色"是一个有序的候选列表：第一个可用的先用；报错（限流、超时、
+#        内容审核拦截等）就自动降级到下一个。没有配置 API key 的 provider 会被跳过。
+#
+# 模型名会随平台更新而变化 —— 以各平台控制台的模型列表为准，这里只是示例。
+# =============================================================================
+
+providers:
+  deepseek:
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+    supports_json_mode: true
+  dashscope:            # 阿里云百炼（通义千问）OpenAI 兼容模式
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    api_key_env: DASHSCOPE_API_KEY
+    supports_json_mode: true
+  siliconflow:          # 硅基流动：一个 key 访问多家开源模型
+    base_url: https://api.siliconflow.cn/v1
+    api_key_env: SILICONFLOW_API_KEY
+    supports_json_mode: true
+  openrouter:           # OpenRouter：海外模型池
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    supports_json_mode: true
+  ark:                  # 火山引擎方舟（豆包等）；model 处填推理接入点 ID 或模型名
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    api_key_env: ARK_API_KEY
+    supports_json_mode: false
+  local:                # 本地 vLLM / Ollama（可部署 Qwen 开源权重，避免云端内容审核中断；也是后续微调的落点）
+    base_url: http://localhost:8000/v1
+    api_key_env: LOCAL_API_KEY
+    supports_json_mode: true
+    enabled: false      # 本地服务起来后改为 true
+  mock:                 # 离线假模型，用于跑通流程和单元测试，不产生真实内容
+    type: mock
+
+# -----------------------------------------------------------------------------
+# 角色 → 模型路由
+# 设计原则（详见 docs/01_设计文档.md 第 7 节）：
+#   1. 规划/概念化类任务（persona、*_plan、judge）用推理能力强的模型；
+#      "说话"类任务（*_speak）用非推理对话模型、较高温度 —— 推理模型说出来的话更"书面"。
+#   2. 来访者和咨询师尽量用不同模型家族，避免两边"同一个腔调"互相镜像。
+#   3. 判别器（judge）最好用第三个家族，降低"自己评自己"的偏好偏差。
+# -----------------------------------------------------------------------------
+roles:
+  persona:          # 生命史访谈 + 个案概念化 + 行为转译
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 8000, json_mode: false}   # 推理模型不开 JSON 模式，靠解析
+    - {provider: dashscope, model: qwen-max, temperature: 0.9, max_tokens: 6000}
+    - {provider: siliconflow, model: deepseek-ai/DeepSeek-V3, temperature: 0.9, max_tokens: 6000}
+  persona_critic:
+    - {provider: dashscope, model: qwen-max, temperature: 0.3, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 4000}
+  client_plan:      # 来访者"内心"：感知 → 状态更新 → 行动选择
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 1200}
+    - {provider: siliconflow, model: deepseek-ai/DeepSeek-V3, temperature: 0.8, max_tokens: 1200}
+  client_speak:     # 来访者"嘴"：只看外行语言的指令 + 个人语言指纹
+    - {provider: deepseek, model: deepseek-chat, temperature: 1.1, max_tokens: 600}
+    - {provider: siliconflow, model: deepseek-ai/DeepSeek-V3, temperature: 1.1, max_tokens: 600}
+  counselor_plan:
+    - {provider: dashscope, model: qwen-plus, temperature: 0.6, max_tokens: 1200}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.6, max_tokens: 1200}
+  counselor_speak:
+    - {provider: dashscope, model: qwen-plus, temperature: 0.8, max_tokens: 500}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 500}
+  judge:            # 扮演资深督导，专门找"伪造痕迹"
+    - {provider: openrouter, model: deepseek/deepseek-chat, temperature: 0.2, max_tokens: 4000}
+    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 6000, json_mode: false}
+  fidelity:         # 看人设 + 对话，检查临床一致性
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 6000, json_mode: false}
+    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 4000}
+  revise:
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 800}
+    - {provider: dashscope, model: qwen-plus, temperature: 0.9, max_tokens: 800}
+  summarize:
+    - {provider: dashscope, model: qwen-turbo, temperature: 0.2, max_tokens: 800}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 800}
+
+defaults:
+  timeout: 180
+  max_retries: 3          # 同一路由的重试次数（限流/超时/5xx）
+  cache: false            # true 时相同请求直接读缓存，便于断点续跑与复现
+  cache_dir: .cache/llm

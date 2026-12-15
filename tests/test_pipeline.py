@@ -1,0 +1,171 @@
+"""离线测试：全部使用 mock 模型，不需要任何 API key。"""
+import csv
+import json
+import random
+from collections import Counter
+
+import pytest
+
+from dialogsim.critique.stats import dialogue_stats, stats_flags, DEFAULT_REF
+from dialogsim.evaluation import calibrate, make_blind_packet, score_blind_test
+from dialogsim.llm import LLMPool, extract_json
+from dialogsim.llm import mock as mockmod
+from dialogsim.pipeline import RunConfig, run_case
+from dialogsim.rag import KnowledgeBase
+from dialogsim.sampling import sample_case, sample_counselor
+from dialogsim.schema import Turn
+
+
+@pytest.fixture(scope="module")
+def kb():
+    return KnowledgeBase()
+
+
+@pytest.fixture()
+def pool():
+    return LLMPool("configs/providers.yaml", mock=True)
+
+
+def test_extract_json_variants():
+    assert extract_json('```json\n{"a": 1}\n```') == {"a": 1}
+    assert extract_json('<think>嗯</think>好的：{"a": [1,2,],}') == {"a": [1, 2]}
+    assert extract_json('前缀 [1, 2] 后缀') == [1, 2]
+
+
+@pytest.mark.parametrize("scenario", ["crisis_hotline", "counseling_session"])
+def test_sampling_deterministic_and_consistent(scenario):
+    a = sample_case(scenario, random.Random(5), "x", 5)
+    b = sample_case(scenario, random.Random(5), "x", 5)
+    assert a.model_dump() == b.model_dump()
+    for seed in range(200):
+        sk = sample_case(scenario, random.Random(seed), "x", seed)
+        if sk.risk.level in ("无明显风险", "低"):
+            assert sk.session.ending_type != "启动紧急干预流程"
+        assert all(1 <= e.at_turn < sk.session.target_client_turns for e in sk.session.events)
+        if sk.demographics.age <= 17:
+            assert sk.demographics.education in ("初中及以下", "高中或中专")
+
+
+def test_symptoms_are_not_average_patient():
+    """条目级症状应稀疏且有极端值，而不是全部中等。"""
+    zeros = threes = total = 0
+    for seed in range(300):
+        sp = sample_case("crisis_hotline", random.Random(seed), "x", seed).symptom_profile
+        vals = list(sp.values())
+        zeros += vals.count(0)
+        threes += vals.count(3)
+        total += len(vals)
+    assert zeros / total > 0.2
+    assert threes / total > 0.08
+
+
+def test_counselor_profile_matches_scenario():
+    for seed in range(50):
+        p = sample_counselor("crisis_hotline", random.Random(seed))
+        assert "crisis_hotline" in p.scenarios
+
+
+def test_end_to_end_mock(tmp_path, pool, kb):
+    rec = run_case("c1", 3, pool, kb, tmp_path, RunConfig())
+    assert rec["synthetic"] is True
+    speakers = [t["speaker"] for t in rec["turns"]]
+    assert all(a != b for a, b in zip(speakers, speakers[1:])), "双方应轮流说话"
+    assert rec["ended_by"] in ("closed", "client_hangup", "hard_cap")
+    assert (tmp_path / "transcripts" / "c1.txt").exists()
+    line = (tmp_path / "dialogues.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    assert json.loads(line)["id"] == "c1"
+
+
+def test_text_modality_client_speaks_first(tmp_path, pool, kb):
+    for seed in range(1, 200):
+        sk = sample_case("crisis_hotline", random.Random(seed), "x", seed)
+        if sk.modality == "text":
+            rec = run_case("t", seed, pool, kb, tmp_path, RunConfig(max_rounds=1, fidelity=False))
+            assert rec["turns"][0]["speaker"] == "client"
+            return
+    pytest.skip("没有采到文字聊天案例")
+
+
+def test_trajectory_flag_triggers_rollback(tmp_path, pool, kb, monkeypatch):
+    calls = {"judge": 0}
+    orig = mockmod.MockBackend.complete
+
+    def fake(self, task, messages):
+        if task == "judge":
+            calls["judge"] += 1
+            if calls["judge"] == 1:
+                return json.dumps({"p_synthetic": 0.9, "overall": "后段好转太快", "flags": [
+                    {"turn_ids": [6], "tell_id": "T301", "level": "L3", "scope": "trajectory",
+                     "evidence": "情绪一路变好", "fix_hint": "保留反复"}]}, ensure_ascii=False)
+            return json.dumps({"p_synthetic": 0.1, "flags": [], "overall": "ok"})
+        return orig(self, task, messages)
+
+    monkeypatch.setattr(mockmod.MockBackend, "complete", fake)
+    rec = run_case("r1", 1, pool, kb, tmp_path, RunConfig(max_rounds=2))
+    sess = json.loads((tmp_path / "sessions" / "r1.json").read_text(encoding="utf-8"))
+    assert any(x.startswith("rollback@") for x in sess["director_log"])
+    assert rec["quality"]["p_synthetic"] == 0.1
+
+
+def test_stats_flag_ai_counselor_phrases():
+    turns = []
+    for i in range(1, 21):
+        if i % 2:
+            turns.append(Turn(idx=i, speaker="counselor", text="我能理解你的感受，这一定很不容易。你愿意多说一点吗？"))
+        else:
+            turns.append(Turn(idx=i, speaker="client", text="嗯，就是最近睡不着，反正也说不上来。"))
+    st = dialogue_stats(turns)
+    flags = stats_flags(st, DEFAULT_REF, "phone")
+    ids = {f["tell_id"] for f in flags}
+    assert "T101" in ids              # 套话
+    assert "T203" in ids              # 长度过于均匀
+    assert "T202" in ids              # 开头重复
+
+
+def test_pool_falls_back_on_moderation(monkeypatch):
+    pool = LLMPool("configs/providers.yaml")
+    pool.cfg["roles"]["x"] = [{"provider": "deepseek", "model": "a"}, {"provider": "mock", "model": "mock"}]
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+
+    def boom(*a, **k):
+        raise RuntimeError("Error code: 400 - data_inspection_failed")
+
+    orig = pool._call_route
+
+    def route(role, r, messages, **kw):
+        if r.provider == "deepseek":
+            boom()
+        return orig(role, r, messages, **kw)
+
+    monkeypatch.setattr(pool, "_call_route", route)
+    assert pool.chat("x", [{"role": "user", "content": "hi"}], task="summarize")
+    assert pool.usage["x"].failures == 1
+
+
+def test_calibrate_and_blind_test(tmp_path, pool, kb):
+    real = tmp_path / "real.jsonl"
+    with open(real, "w", encoding="utf-8") as f:
+        for k in range(6):
+            f.write(json.dumps({"id": f"R{k}", "scenario": "crisis_hotline", "modality": "phone", "turns": [
+                {"speaker": "counselor", "text": "喂，你好。"}, {"speaker": "client", "text": "嗯……我就是，睡不着。"},
+                {"speaker": "counselor", "text": "嗯。"}, {"speaker": "client", "text": "也不知道说啥，就想找个人说说话吧，反正。"}]},
+                ensure_ascii=False) + "\n")
+    ref = calibrate([real], out=tmp_path / "ref.json")
+    assert ref["calibrated"] and ref["client"]["len_median"] > 0
+
+    synth_dir = tmp_path / "syn"
+    synth_dir.mkdir()
+    for s in range(3):
+        run_case(f"s{s}", s, pool, kb, synth_dir, RunConfig(max_rounds=1, fidelity=False))
+    out = make_blind_packet([str(real)], [str(synth_dir / "dialogues.jsonl")], tmp_path / "packet", n_each=3)
+    key = list(csv.DictReader(open(out / "answer_key.csv", encoding="utf-8")))
+    assert Counter(r["source"] for r in key) == {"real": 3, "synthetic": 3}
+    # 一位"永远猜对"的评审
+    ratings = tmp_path / "r.csv"
+    with open(ratings, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["rater_id", "item_id", "judgment", "confidence", "cues"])
+        for r in key:
+            w.writerow(["A", r["item_id"], r["source"], 90, "测试"])
+    res = score_blind_test(out / "answer_key.csv", [ratings])
+    assert res["accuracy"] == 1.0 and res["auc"] == 1.0

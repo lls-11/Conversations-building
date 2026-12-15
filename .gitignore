@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+*.egg-info/
+.pytest_cache/
+.cache/
+output/
+# 真实转录稿（含敏感信息）永远不要进入版本库
+knowledge/exemplars/real/
+data/real/
