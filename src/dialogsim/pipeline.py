@@ -155,8 +155,12 @@ def revise_local(turns: list[Turn], flags: list[dict], persona: Persona, prof: C
     for idx in sorted(by_turn):
         t = turns[idx - 1]
         desc, style = _speaker_desc(t, persona, prof)
-        new = revise_turn(pool, turns, idx, by_turn[idx], sk.speaker_labels, desc, style,
-                          modality_rules(sk.modality, t.speaker, persona.idiolect)).strip()
+        try:
+            new = revise_turn(pool, turns, idx, by_turn[idx], sk.speaker_labels, desc, style,
+                              modality_rules(sk.modality, t.speaker, persona.idiolect)).strip()
+        except Exception as e:  # noqa: BLE001  修订失败只影响这一句，不让整个案例作废
+            log.warning("[%s] 第 %d 轮修订失败：%s", sk.case_id, idx, str(e)[:200])
+            continue
         if new and t.speaker == "counselor":
             # 修订最容易引入"全知"：只允许引用这一轮之前来访者真的说过的话
             said = [x.text for x in turns[: idx - 1] if x.speaker == "client"]
