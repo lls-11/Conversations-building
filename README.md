@@ -2,7 +2,7 @@
 
 生成**心理危机热线**和**心理咨询会谈**的多轮对话数据集，目标是让资深督导在盲测中无法可靠地区分合成稿与真实稿。
 
-完整设计思路、文献依据和路线图见 **[docs/01_设计文档.md](docs/01_设计文档.md)**。
+完整设计思路、文献依据和路线图见 **[docs/01_设计文档.md](docs/01_设计文档.md)**；接入 API 与运行见 **[docs/02_接入API与运行.md](docs/02_接入API与运行.md)**。
 
 ## 核心思路
 
@@ -34,7 +34,13 @@ dialogsim run --mock -n 3
 dialogsim sample --scenario crisis_hotline -n 3
 ```
 
-接入真实模型：复制 `.env.example` 为 `.env`，填入你要用的 key（DeepSeek / 百炼通义千问 / 硅基流动 / OpenRouter / 火山方舟，任填几家），然后：
+接入真实模型：复制 `.env.example` 为 `.env`，填入你要用的 key（DeepSeek / 百炼通义千问 / 硅基流动 / OpenRouter / 火山方舟，任填几家），先检查连通：
+
+```bash
+dialogsim check
+```
+
+然后：
 
 ```bash
 dialogsim run --scenario crisis_hotline -n 5 -j 2

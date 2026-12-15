@@ -3,6 +3,7 @@
   dialogsim sample   --scenario crisis_hotline -n 5            # 只看采样出的个案骨架（不调用模型）
   dialogsim persona  --scenario crisis_hotline --seed 7        # 只构建一个人设
   dialogsim run      --scenario crisis_hotline -n 20 -j 4      # 完整流程，输出到 output/run_时间戳/
+  dialogsim check                                              # 检查各模型 API 能否连通
   dialogsim report   output/run_xxx/dialogues.jsonl            # 数据集层面报告（多样性、分布）
   dialogsim calibrate knowledge/exemplars/real/*.jsonl         # 用真实转录稿校准参照分布
   dialogsim blindtest make  --real ... --synthetic ... --out eval/packet_01
@@ -85,6 +86,38 @@ def cmd_run(args):
     print(f"完成 {ok}/{args.n}，输出目录：{out}")
 
 
+def cmd_check(args):
+    """逐个检查 providers.yaml 里配置的模型能否连通（各发一条很短的请求）。"""
+    import os
+
+    pool = _pool(args)
+    seen = set()
+    for role, routes in pool.cfg.get("roles", {}).items():
+        for r in routes:
+            key = (r["provider"], r["model"])
+            if key in seen:
+                continue
+            seen.add(key)
+            prov = pool.providers.get(r["provider"], {})
+            env = prov.get("api_key_env", "")
+            if prov.get("enabled") is False:
+                print(f"[跳过] {r['provider']}:{r['model']}  （enabled: false）")
+                continue
+            if not os.environ.get(env):
+                print(f"[跳过] {r['provider']}:{r['model']}  （.env 里没有 {env}）")
+                continue
+            from .llm.pool import Route
+
+            route = Route(r["provider"], r["model"], {k: v for k, v in r.items() if k not in ("provider", "model")})
+            route.params["max_tokens"] = 20
+            try:
+                out = pool._call_route("check", route, [{"role": "user", "content": "只回复两个字：收到"}],
+                                       task="check", json_mode=False, overrides={})
+                print(f"[通过] {r['provider']}:{r['model']}  → {out.strip()[:20]}")
+            except Exception as e:  # noqa: BLE001
+                print(f"[失败] {r['provider']}:{r['model']}  → {str(e)[:160]}")
+
+
 def cmd_report(args):
     from .evaluation import dataset_report
 
@@ -139,6 +172,9 @@ def main(argv=None):
     p.add_argument("--no-fidelity", action="store_true")
     p.add_argument("--out", default=None)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("check", parents=[common], help="检查各模型能否连通")
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("report", parents=[common])
     p.add_argument("paths", nargs="+")
