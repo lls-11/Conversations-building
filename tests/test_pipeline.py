@@ -235,14 +235,26 @@ def test_director_defers_closing_until_events_fire():
                          ScheduledEvent(name="长时间沉默", at_turn=35, note="你沉默")]
     d = Director(sk, random.Random(0))
     fired_notes = []
-    for _ in range(12):
+    for _ in range(20):
         fired_notes.append(d.client_note())
         d.after_client({"plan": {"wants_to_end": True, "main_concern_raised": True}})
         if d.closing:
             break
     joined = "\n".join(fired_notes)
-    assert "你哭了" in joined and "你沉默" in joined and d.closing
-    assert not d.pending_events()
+    # 只提前最近的一个事件，其余取消，避免几个事件挤在一起
+    assert "你哭了" in joined and "你沉默" not in joined and d.closing
+    assert not d.pending_events() and sk.session.events[1].skipped
+
+
+def test_revision_rejected_when_it_breaks_context():
+    from dialogsim.agents.guards import revision_problem
+    turns = [Turn(idx=1, speaker="client", text="你别嫌我烦啊，我就是睡不着"),
+             Turn(idx=2, speaker="counselor", text="不嫌烦。你说「睡不着」，多久了？"),
+             Turn(idx=3, speaker="client", text="等会儿……我这边有点吵。"),
+             Turn(idx=4, speaker="counselor", text="外头有动静？")]
+    assert revision_problem(turns, 1, "嗯，最近老是醒") is not None          # 下一句引用的「睡不着」被改没了
+    assert revision_problem(turns, 4, "等会儿……我这边有点吵") is not None   # 照抄上一轮
+    assert revision_problem(turns, 4, "嗯，你先忙。") is None
 
 
 def test_director_nudges_main_concern():

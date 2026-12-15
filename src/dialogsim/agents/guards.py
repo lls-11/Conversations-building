@@ -63,15 +63,61 @@ def unsupported_quotes(text: str, other_texts: list[str], *, coverage: float = 0
     return bad
 
 
-_SENT_END = re.compile(r"(?<=[。！!？?…\n])")
+_SENT_END = re.compile(r"(?<=[，,。！!？?…\n])")
 
 
-def clamp_minimal(text: str, target: int, *, slack: int = 12) -> str:
+def clamp_minimal(text: str, target: int, *, slack: int = 4) -> str:
     """目标是极短（≤5 字）时，模型写长了就只留第一小句；第一小句本身也长，就原样返回交给上层决定。"""
     if target > 5 or len(text) <= target + slack:
         return text
     first = next((s.strip() for s in _SENT_END.split(text) if s.strip()), text)
+    first = first.rstrip("，,")
     return first if len(first) <= target + slack else text
+
+
+def _bigrams(s: str) -> set[str]:
+    s = _norm(s)
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def overlap(a: str, b: str) -> float:
+    """a 的字二元组有多少比例出现在 b 里。"""
+    ga = _bigrams(a)
+    return len(ga & _bigrams(b)) / len(ga) if ga else 0.0
+
+
+def _longest_common(a: str, b: str) -> str:
+    a, b = _norm(a), _norm(b)
+    best = ""
+    for i in range(len(a)):
+        for j in range(i + len(best) + 1, len(a) + 1):
+            if a[i:j] in b:
+                best = a[i:j]
+            else:
+                break
+    return best
+
+
+def revision_problem(turns: list, idx: int, new: str) -> str | None:
+    """修订是否破坏了上下文。返回问题描述；没问题返回 None。turns 里的 idx 从 1 开始。"""
+    i = idx - 1
+    old, me = turns[i].text, turns[i].speaker
+    prev = turns[i - 1] if i > 0 else None
+    nxt = turns[i + 1] if i + 1 < len(turns) else None
+    for nb in (prev, nxt):
+        if nb is not None and overlap(new, nb.text) >= 0.6 and overlap(old, nb.text) < 0.6:
+            return f"改成了几乎照抄第 {nb.idx} 轮"
+    if nxt is not None:
+        common = _longest_common(new, nxt.text)
+        if len(common) >= 6 and common not in _norm(old):
+            return f"提前用了下一句才出现的「{common}」"
+        if me == "client" and nxt.speaker == "counselor":
+            prior = [t.text for t in turns[:i] if t.speaker == "client"]
+            before = set(unsupported_quotes(nxt.text, prior + [old]))
+            after = set(unsupported_quotes(nxt.text, prior + [new]))
+            if after - before:
+                return f"下一句引用的「{'」「'.join(after - before)}」被改没了"
+    return None
 
 
 def message_count(rng, target: int) -> int:

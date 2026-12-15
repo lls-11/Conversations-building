@@ -79,11 +79,14 @@ def revise_turn(pool: LLMPool, turns: list[Turn], idx: int, flags: list[dict], l
     # 只给前文：给了后文，修订者会把后面才出现的话"提前"写进这一句（全知破绽的主要来源）
     ctx = turns[max(0, i - 6): i]
     context = "\n".join(f"[{t.idx}] {labels[t.speaker]}：{t.text}" for t in ctx) or "（这是第一句）"
+    # 但对方的下一句已经定了：改完的这句必须还能引出它，否则后文会"接不上"
+    nxt = turns[i + 1] if i + 1 < len(turns) else None
+    next_turn = (f"[{nxt.idx}] {labels[nxt.speaker]}：{nxt.text}" if nxt else "（这是最后一句）")
     style_s = style if isinstance(style, str) else yaml.safe_dump(style, allow_unicode=True, sort_keys=False)
     return pool.chat("revise", render(
         "revise", speaker_desc=speaker_desc, style=style_s, context=context, idx=idx, text=turns[i].text,
         problems="\n".join(f"- {f['evidence']}" for f in flags), hints="\n".join(f"- {f['fix_hint']}" for f in flags if f["fix_hint"]),
-        modality_rules=modality_rules), task="revise")
+        modality_rules=modality_rules, next_turn=next_turn), task="revise")
 
 
 def flags_brief(flags: list[dict]) -> str:

@@ -33,6 +33,7 @@ ENDINGS = {
 }
 
 
+EARLY_ENDINGS = {"来电者突然挂断", "来电者敷衍或拒绝继续", "来访者提前想结束"}
 SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
 MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
 CRISIS_MUST_ASK = {"prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
@@ -155,12 +156,14 @@ class Director:
         """进入收尾。若还有没发生的事件，先把它们挪到接下来几轮（每隔一轮一个），发生完再收尾。"""
         pending = self.pending_events()
         if pending and self.defer_close_until is None and self.abrupt_at is None:
-            at = self.client_turns + 1
-            for e in pending:
-                e.at_turn = at
-                at += 2
-            self.defer_close_until = at
-            self.log.append(f"client_turn {self.client_turns}: 收尾推迟（{why}），先发生 {[e.name for e in pending]}")
+            # 只把最近的一个事件提前，其余取消：把几个事件挤在一起比少一个事件更假
+            first, rest = pending[0], pending[1:]
+            first.at_turn = self.client_turns + 1
+            for e in rest:
+                e.fired = True
+                e.skipped = True
+            self.defer_close_until = self.client_turns + 3
+            self.log.append(f"client_turn {self.client_turns}: 收尾推迟（{why}），先发生 {first.name}；取消 {[e.name for e in rest]}")
             return
         self.closing, self.closing_left = True, left
         self.log.append(f"client_turn {self.client_turns}: {why}")
@@ -179,7 +182,8 @@ class Director:
             if self.defer_close_until is not None and self.client_turns >= self.defer_close_until and not self.pending_events():
                 self._start_closing(self.rng.randint(2, 3), "推迟的收尾开始")
             elif self.defer_close_until is None:
-                if self.client_turns >= round(self.target * 0.85) or self.wants_end_streak >= 2:
+                early_ok = self.ending in EARLY_ENDINGS or self.client_turns >= max(6, round(self.target * 0.25))
+                if self.client_turns >= round(self.target * 0.85) or (self.wants_end_streak >= 2 and early_ok):
                     self._start_closing(self.rng.randint(2, 4), f"进入收尾（{self.ending}）")
                 elif self.session_sec and self.elapsed >= self.session_sec - 5 * 60:
                     self._start_closing(self.rng.randint(1, 3), "时间到，进入收尾")

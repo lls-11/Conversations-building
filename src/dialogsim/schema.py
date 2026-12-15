@@ -40,6 +40,7 @@ class ScheduledEvent(_Loose):
     at_turn: int                    # 在第几个来访者话轮注入
     note: str
     fired: bool = False
+    skipped: bool = False           # 会谈提前收尾而被取消
 
 
 class SessionSpec(_Loose):

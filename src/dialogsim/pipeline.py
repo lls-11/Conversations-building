@@ -16,7 +16,7 @@ from pathlib import Path
 from .agents import ClientAgent, CounselorAgent, Director
 from .agents.common import format_turns, modality_rules
 from .agents.counselor import drop_unsupported
-from .agents.guards import unsupported_quotes
+from .agents.guards import clamp_minimal, revision_problem, unsupported_quotes
 from .critique import dialogue_stats, load_ref, revise_turn, run_fidelity, run_judge, stats_flags, summarize_for_judge
 from .critique.judge import flags_brief
 from .llm import LLMPool
@@ -162,6 +162,13 @@ def revise_local(turns: list[Turn], flags: list[dict], persona: Persona, prof: C
             said = [x.text for x in turns[: idx - 1] if x.speaker == "client"]
             if unsupported_quotes(new, said):
                 new = drop_unsupported(new, said)
+        if new:
+            new = clamp_minimal(new, int(t.meta.get("target_len") or 99))
+            why = revision_problem(turns, idx, new)
+            if why:  # 改坏了上下文就不改：一句不够好的原话，好过一段接不上的对话
+                t.meta.setdefault("revisions_rejected", []).append({"after": new, "why": why})
+                log.info("修订被拒（第 %d 轮）：%s", idx, why)
+                continue
         if new and new != t.text:
             t.meta.setdefault("revisions", []).append({"before": t.text, "flags": [f["tell_id"] for f in by_turn[idx]]})
             t.text = new
@@ -170,9 +177,14 @@ def revise_local(turns: list[Turn], flags: list[dict], persona: Persona, prof: C
 
 
 def _correction_from(flags: list[dict]) -> dict:
-    hints = "；".join(dict.fromkeys(f["fix_hint"] for f in flags if f["fix_hint"]))[:400]
-    return {"turns": 8, "client": f"（督导提醒：之前的走向不够真实——{hints}。接下来按这个人真实的样子来。）",
-            "counselor": f"（督导提醒：{hints}）"}
+    def join(fs):
+        return "；".join(dict.fromkeys(f["fix_hint"] for f in fs if f["fix_hint"]))[:400]
+    # 一致性审核看过人设，它的提示里有来访者没说出口的事——不能给咨询师看（信息不对称）
+    blind = [f for f in flags if f.get("source") != "fidelity"]
+    out = {"turns": 8, "client": f"（督导提醒：之前的走向不够真实——{join(flags)}。接下来按这个人真实的样子来。）"}
+    if blind:
+        out["counselor"] = f"（督导提醒：{join(blind)}）"
+    return out
 
 
 # ------------------------------------------------------------------ case runner
