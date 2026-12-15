@@ -423,3 +423,22 @@ def test_v5_client_led_closing_waits_for_client():
     assert "提前结束" in d.client_note()                      # 来访者先说
     d.after_client({"plan": {}})
     assert d.counselor_closing and "收尾提示" in d.counselor_note(12, {}, None)
+
+
+def test_v5_text_time_model_fits_a_session():
+    """50 分钟的文字会谈应当能容纳 60 轮左右的往来，且不出现十几分钟的空档（v5 实测 201：20 分钟空档、只够 17 轮）。"""
+    from dialogsim.agents.director import Director
+    sk = sample_case("counseling_session", random.Random(5), "x", 5)
+    sk.modality = "text"
+    worst, totals = 0.0, []
+    for seed in range(20):
+        d = Director(sk, random.Random(seed))
+        last = 0.0
+        for i in range(60):
+            t = Turn(idx=i + 1, speaker="client" if i % 2 else "counselor", text="差不多三十个字的一句话，" * 2, meta={})
+            d.advance_time(t, "text")
+            worst = max(worst, t.t_start - last)
+            last = d.elapsed
+        totals.append(d.elapsed / 60)
+    assert sorted(totals)[10] < 50          # 中位数：60 轮用不完 50 分钟
+    assert worst < 6 * 60

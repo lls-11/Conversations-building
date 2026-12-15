@@ -99,7 +99,7 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             meta["double_text"] = double
             if sk.modality == "text" and _is_silence(text, meta):
                 # 文字聊天里的沉默是"好几分钟没回"，不是发一个省略号
-                gap = rng.uniform(90, 420)
+                gap = rng.uniform(60, 240)
                 director.elapsed += gap
                 director.log.append(f"client_turn {director.client_turns + 1}: 没有回复（{int(gap)} 秒）")
                 couns_note = f"对方已经大约 {max(1, int(gap // 60))} 分钟没有回复了。"

@@ -182,16 +182,19 @@ class Director:
         n = len(turn.text)
         action = (turn.meta.get("plan") or {}).get("action", "")
         if modality == "text":
-            # 文字聊天：先是回复延迟（对数正态、长尾：偶尔好几分钟才回），再按打字速度逐条发出
+            # 文字聊天：先是看消息、想怎么回的延迟（对数正态、有长尾），再按打字速度逐条发出。
+            # v5 实测：旧参数（中位 35 秒 + 5% ×3–8、无上限）在 50 分钟的会谈里出现 20 分钟空档，整场只够 17 轮。
+            # 约好时间的同步文字咨询里，大多数回复在一分钟内；"好几分钟没回"由沉默机制单独产生。
             client = turn.speaker == "client"
-            median = 8 if turn.meta.get("double_text") else (35 if client else 22)
-            latency = math.exp(math.log(median) + self.rng.gauss(0, 0.9))
-            if self.rng.random() < 0.05:
-                latency *= self.rng.uniform(3, 8)
+            median = 6 if turn.meta.get("double_text") else (15 if client else 12)
+            latency = math.exp(math.log(median) + self.rng.gauss(0, 0.8))
+            if self.rng.random() < 0.03:
+                latency *= self.rng.uniform(2, 4)
+            latency = min(latency, 300 if client else 120)
             t = self.elapsed + latency
             stamps = []
             for m in [x for x in turn.text.splitlines() if x.strip()] or ["……"]:
-                t += len(m) / (1.2 if client else 2.2) + self.rng.uniform(1, 6)
+                t += len(m) / (1.5 if client else 2.5) + self.rng.uniform(1, 5)
                 stamps.append(round(t, 1))
             turn.meta["msg_t"] = stamps
             turn.t_start = stamps[0]

@@ -90,6 +90,8 @@ class CounselorAgent:
             prev_meta = [t.meta.get("move") for t in mine_turns[-6:]]
             if must_answer:
                 move = "回答对方的问题"
+            elif "没有回复" in director_note:   # 文字聊天里对方好几分钟没回：先确认对方，而不是接着做抽到的事
+                move = "等对方回复"
             elif last_is_client and META_COMMENT.search(last_client) and "回应对方的不满" not in prev_meta:
                 move = "回应对方的不满"
             elif last_is_client and _INVITES.search(last_client) and "接过话头" not in prev_meta[-2:]:
@@ -132,7 +134,7 @@ class CounselorAgent:
             if move:   # 抽到的不是"短做法"（嗯、复述、沉默），就不能被压成一个「嗯」
                 target = max(target, 6)
         no_question = bool(move) and not overridden and not is_question_move(move) and \
-            move not in ("回答对方的问题", "接过话头", "回应对方的不满")
+            move not in ("回答对方的问题", "接过话头", "回应对方的不满", "等对方回复")
 
         avoid = list(dict.fromkeys(overused(mine, COUNSELOR_TICS) + overused(mine, list(self.prof.catchphrases), ratio=0.45)
                                    + repeated_phrases(mine)))
