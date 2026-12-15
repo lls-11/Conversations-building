@@ -42,8 +42,20 @@ def run_judge(pool: LLMPool, transcript: str, n_turns: int, scene_label: str, mo
         p = float(res.get("p_synthetic", 0.5))
     except (TypeError, ValueError):
         p = 0.5
-    return {"p_synthetic": max(0.0, min(1.0, p)), "flags": _norm_flags(res.get("flags"), n_turns),
-            "overall": res.get("overall", "")}
+    p = max(0.0, min(1.0, p))
+    verdict = str(res.get("verdict", "")).strip()
+    p, corrected = reconcile_verdict(p, verdict)
+    return {"p_synthetic": p, "verdict": verdict, "p_corrected": corrected,
+            "flags": _norm_flags(res.get("flags"), n_turns), "overall": res.get("overall", "")}
+
+
+def reconcile_verdict(p: float, verdict: str) -> tuple[float, bool]:
+    """模型偶尔把概率方向写反（文字说「高度疑似合成」却给 0.12）。以文字结论为准纠正。"""
+    if "合成" in verdict and p < 0.5:
+        return round(1 - p, 3), True
+    if "真实" in verdict and p > 0.5:
+        return round(1 - p, 3), True
+    return p, False
 
 
 def run_fidelity(pool: LLMPool, persona: Persona, prof: CounselorProfile, transcript: str, n_turns: int) -> dict:
@@ -64,8 +76,9 @@ def run_fidelity(pool: LLMPool, persona: Persona, prof: CounselorProfile, transc
 def revise_turn(pool: LLMPool, turns: list[Turn], idx: int, flags: list[dict], labels: dict, speaker_desc: str,
                 style: dict | list | str, modality_rules: str) -> str:
     i = idx - 1
-    ctx = turns[max(0, i - 4): i] + turns[i + 1: i + 3]
-    context = "\n".join(f"[{t.idx}] {labels[t.speaker]}：{t.text}" + ("   ← 后文" if t.idx > idx else "") for t in ctx)
+    # 只给前文：给了后文，修订者会把后面才出现的话"提前"写进这一句（全知破绽的主要来源）
+    ctx = turns[max(0, i - 6): i]
+    context = "\n".join(f"[{t.idx}] {labels[t.speaker]}：{t.text}" for t in ctx) or "（这是第一句）"
     style_s = style if isinstance(style, str) else yaml.safe_dump(style, allow_unicode=True, sort_keys=False)
     return pool.chat("revise", render(
         "revise", speaker_desc=speaker_desc, style=style_s, context=context, idx=idx, text=turns[i].text,

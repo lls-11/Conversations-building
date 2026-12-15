@@ -61,20 +61,19 @@ def extract_json(text: str) -> Any:
         t = fence.group(1).strip()
     starts = [i for i in (t.find("{"), t.find("[")) if i != -1]
     if starts:
-        start = min(starts)
-        closer = "}" if t[start] == "{" else "]"
-        end = t.rfind(closer)
-        if end > start:
-            t = t[start : end + 1]
-    try:
-        return json.loads(t)
-    except json.JSONDecodeError:
-        pass
-    t2 = re.sub(r",\s*([}\]])", r"\1", t)
-    try:
-        return json.loads(t2)
-    except json.JSONDecodeError:
-        return json.loads(_escape_inner_quotes(t2))
+        t = t[min(starts):]
+    # 只取第一个完整的 JSON 值：模型常在 JSON 后面再补一段说明或第二个对象（"Extra data"）
+    last_err: Exception | None = None
+    for fix in (lambda x: x, lambda x: re.sub(r",\s*([}\]])", r"\1", x),
+                lambda x: _escape_inner_quotes(re.sub(r",\s*([}\]])", r"\1", x))):
+        try:
+            return _DECODER.raw_decode(fix(t))[0]
+        except json.JSONDecodeError as e:
+            last_err = e
+    raise last_err  # type: ignore[misc]
+
+
+_DECODER = json.JSONDecoder()
 
 
 def _escape_inner_quotes(t: str) -> str:

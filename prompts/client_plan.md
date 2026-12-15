@@ -23,6 +23,9 @@
 ## 会谈至今（摘要）
 {{summary}}
 
+## 他在更早时候说过的原话（摘录；具体的数字、人名、事情以这里为准）
+{{own_history}}
+
 ## 最近的对话
 {{recent}}
 
@@ -37,8 +40,9 @@
 4. reveal_fact_ids：这一轮要说出或暗示的事实 id。只有当 trigger 条件在对话里真的被满足时才能说；deep 层一般要信任 ≥6 且对方问到相关处；never 层永远不说。可以为空数组。
 5. explicitness：hint（暗示）| partial（说一部分）| full（说清楚）。第一次提到某件事通常是 hint 或 partial。
 6. length：极短（≤5字）| 短（6-25字）| 中（26-80字）| 长（81-200字）| 很长（200字以上）。参考这个人话多还是话少，并随状态起伏。
-7. content_notes：这一轮他想表达的意思（外行话写要点，不写台词）。不要让他总结自己、领悟、或说出心理学因果。
+7. content_notes：这一轮他想表达的意思（外行话写要点，不写台词）。不要让他总结自己、领悟、或说出心理学因果。不要每轮都加一个新细节或新人物；已经讲过的事不要再从头讲。
 8. wants_to_end：他此刻是否想结束这次通话/会谈。
+9. main_concern_raised：他这次来真正想说的事（{{presenting}}）到目前为止有没有在对话里被提到过，哪怕只是暗示。
 
 只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
-{"perception": "", "state": {"affect": "", "intensity": 0, "trust": 0, "openness": 0, "hopelessness": 0, "ideation": 0, "arousal": 0, "wish_to_end": 0}, "action": "", "reveal_fact_ids": [], "explicitness": "", "length": "", "content_notes": "", "wants_to_end": false}
+{"perception": "", "state": {"affect": "", "intensity": 0, "trust": 0, "openness": 0, "hopelessness": 0, "ideation": 0, "arousal": 0, "wish_to_end": 0}, "action": "", "reveal_fact_ids": [], "explicitness": "", "length": "", "content_notes": "", "wants_to_end": false, "main_concern_raised": false}

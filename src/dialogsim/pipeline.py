@@ -15,6 +15,8 @@ from pathlib import Path
 
 from .agents import ClientAgent, CounselorAgent, Director
 from .agents.common import format_turns, modality_rules
+from .agents.counselor import drop_unsupported
+from .agents.guards import unsupported_quotes
 from .critique import dialogue_stats, load_ref, revise_turn, run_fidelity, run_judge, stats_flags, summarize_for_judge
 from .critique.judge import flags_brief
 from .llm import LLMPool
@@ -97,7 +99,7 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
                 break
             speaker = "counselor"
         else:
-            note = "\n".join(x for x in (director.counselor_note(len(turns)), corr) if x)
+            note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk), corr) if x)
             text, meta = couns.step(turns, summary, note, director.scene("counselor"))
             meta.update(director_note=note, snap=couns.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
@@ -155,6 +157,11 @@ def revise_local(turns: list[Turn], flags: list[dict], persona: Persona, prof: C
         desc, style = _speaker_desc(t, persona, prof)
         new = revise_turn(pool, turns, idx, by_turn[idx], sk.speaker_labels, desc, style,
                           modality_rules(sk.modality, t.speaker, persona.idiolect)).strip()
+        if new and t.speaker == "counselor":
+            # 修订最容易引入"全知"：只允许引用这一轮之前来访者真的说过的话
+            said = [x.text for x in turns[: idx - 1] if x.speaker == "client"]
+            if unsupported_quotes(new, said):
+                new = drop_unsupported(new, said)
         if new and new != t.text:
             t.meta.setdefault("revisions", []).append({"before": t.text, "flags": [f["tell_id"] for f in by_turn[idx]]})
             t.text = new
@@ -182,7 +189,8 @@ def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir:
     director_log = list(director.log)
     for r in range(cfg.max_rounds):
         c = critique(turns, persona, prof, pool, ref, cfg, ended_by)
-        rounds.append({"round": r, "p_synthetic": c["judge"]["p_synthetic"], "overall": c["judge"]["overall"],
+        rounds.append({"round": r, "p_synthetic": c["judge"]["p_synthetic"], "verdict": c["judge"].get("verdict"),
+                       "p_corrected": c["judge"].get("p_corrected"), "overall": c["judge"]["overall"],
                        "fidelity_score": c["fidelity"].get("score"), "flags": c["flags"], "stats": c["stats"]})
         local = [f for f in c["flags"] if f["scope"] == "local" and f["turn_ids"]]
         traj = [f for f in c["flags"] if f["scope"] == "trajectory" and f["turn_ids"]]
@@ -231,8 +239,10 @@ def export_record(sess: Session, persona: Persona, prof: CounselorProfile, final
         "case": {"skeleton": sk.model_dump(), "facts": [f.model_dump() for f in persona.facts],
                  "formulation": persona.formulation, "self_narrative": persona.self_narrative},
         "counselor_profile": prof.id,
+        "director_log": sess.director_log,
         "turns": turns_out,
-        "quality": {"p_synthetic": final["judge"]["p_synthetic"], "judge_overall": final["judge"]["overall"],
+        "quality": {"p_synthetic": final["judge"]["p_synthetic"], "judge_verdict": final["judge"].get("verdict"),
+                    "p_corrected": final["judge"].get("p_corrected"), "judge_overall": final["judge"]["overall"],
                     "fidelity_score": final["fidelity"].get("score"), "remaining_flags": final["flags"],
                     "stats": final["stats"], "rounds": len(sess.critique_rounds)},
         "seconds": round(seconds, 1),

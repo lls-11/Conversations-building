@@ -41,10 +41,12 @@ def length_hint(n: int) -> str:
     return f"大约 {n} 个字（上下浮动三成都可以，不要凑字数）"
 
 
-def modality_rules(modality: str, side: str, idiolect: dict | None = None) -> str:
+def modality_rules(modality: str, side: str, idiolect: dict | None = None, n_msgs: int | None = None) -> str:
     if modality == "text":
         punct = (idiolect or {}).get("punctuation_text", "") if side == "client" else ""
-        return ("这是文字聊天。可以把这一轮拆成几条消息，每条一行。"
+        split = ("这一轮只发一条消息，一行。" if n_msgs == 1 else
+                 f"这一轮连发 {n_msgs} 条消息，每条一行。" if n_msgs else "可以把这一轮拆成几条消息，每条一行。")
+        return ("这是文字聊天。" + split
                 + (f"标点和表情按你的习惯：{punct}。" if punct else "")
                 + "不要用转写标记。")
     return ("这是录音的逐字转写稿。语气词照实写（嗯、啊、呃、就是）。可以用这些转写标记：[沉默] [哭] [抽泣] [叹气] [笑]，"

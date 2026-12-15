@@ -19,7 +19,10 @@
 - scope：local（只需改这一两句）| trajectory（问题在走向上，需要从这里开始重新进行对话）
 - evidence：具体是哪句话、为什么不像真的
 - fix_hint：真实会谈在这里更可能是什么样（给方向，不写台词）
-然后给出 p_synthetic（0-1，你认为是合成的概率）和 overall（一句话总评）。
+然后按这个顺序给出结论：
+1. overall：一句话总评。
+2. verdict：只能是「真实」「合成」「拿不准」三者之一。
+3. p_synthetic：这份转写稿是 AI 合成的概率。方向：0 = 确定是真实会谈，1 = 确定是合成的，0.5 = 完全拿不准。必须和 verdict 一致（真实 < 0.4，拿不准 0.4–0.6，合成 > 0.6）。
 
 只输出 JSON（字符串内部如需引号用「」，不要用英文双引号）：
-{"p_synthetic": 0.0, "flags": [{"turn_ids": [], "tell_id": "", "level": "", "scope": "local", "evidence": "", "fix_hint": ""}], "overall": ""}
+{"flags": [{"turn_ids": [], "tell_id": "", "level": "", "scope": "local", "evidence": "", "fix_hint": ""}], "overall": "", "verdict": "", "p_synthetic": 0.5}

@@ -33,17 +33,27 @@ ENDINGS = {
 }
 
 
+SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
+MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
+CRISIS_MUST_ASK = {"prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
+                   "protective": "有什么让他还撑着的人或事"}
+
+
 class Director:
     def __init__(self, sk: CaseSkeleton, rng: random.Random):
         self.sk, self.rng = sk, rng
         self.target = sk.session.target_client_turns
         self.ending = sk.session.ending_type
         self.cfg = ENDINGS.get(self.ending, {})
+        self.session_sec = SESSION_MINUTES.get(sk.scenario, 0) * 60
         self.client_turns = 0
         self.elapsed = 0.0
         self.closing = False
         self.closing_left = 0
+        self.defer_close_until: int | None = None
         self.wants_end_streak = 0
+        self.main_concern_raised = False
+        self.nudges = 0
         self.ended_by = ""
         self.log: list[str] = []
         self.abrupt_at = int(self.target * rng.uniform(0.5, 0.95)) if self.cfg.get("abrupt") else None
@@ -56,15 +66,32 @@ class Director:
     def resume_from(self, turns: list[Turn]) -> None:
         self.client_turns = sum(1 for t in turns if t.speaker == "client")
         self.elapsed = turns[-1].t_start + 5 if turns else 0.0
+        self.main_concern_raised = any((t.meta.get("plan") or {}).get("main_concern_raised") for t in turns
+                                       if t.speaker == "client")
         for e in self.sk.session.events:
-            e.fired = e.at_turn <= self.client_turns
+            e.fired = self._due(e.at_turn, self.client_turns)
 
     def _minutes(self) -> int:
         return int(self.elapsed // 60)
 
+    def _progress(self, n: int) -> float:
+        """会谈进度 0-1：按话轮数和（有固定时长时）按时间，取较大者。"""
+        p = n / max(1, self.target)
+        if self.session_sec:
+            p = max(p, self.elapsed / self.session_sec)
+        return p
+
+    def _due(self, at_turn: int, n: int) -> bool:
+        return at_turn <= n or self._progress(n) >= at_turn / max(1, self.target)
+
+    def pending_events(self) -> list:
+        return [e for e in self.sk.session.events if not e.fired]
+
     def scene(self, side: str) -> str:
         m = self._minutes()
         base = f"已经进行了大约 {m} 分钟" if m else "刚刚开始"
+        if self.session_sec:
+            base += f"（这次会谈一共 {self.session_sec // 60} 分钟）"
         if side == "counselor" and self.closing:
             base += "（你正在收尾）"
         return base
@@ -77,11 +104,18 @@ class Director:
                 notes.append(f"这是你发出的第一条消息。你为什么现在来找（{self.sk.call_motive}），决定了你怎么开口。")
             else:
                 notes.append(f"刚接通，对方说了开场白，这是你的第一句话。你为什么现在打来/来（{self.sk.call_motive}），决定了你怎么开口。")
+        fired_one = False
         for e in self.sk.session.events:
-            if not e.fired and e.at_turn <= n:
-                e.fired = True
+            if not e.fired and not fired_one and self._due(e.at_turn, n):
+                e.fired, fired_one = True, True   # 一轮最多一个事件，其余顺延
                 notes.append(e.note)
                 self.log.append(f"client_turn {n}: 事件 {e.name}")
+        limit = MAIN_CONCERN_BY.get(self.sk.scenario, 6)
+        if not self.main_concern_raised and n >= limit and n % 2 == 0 and not self.closing and self.nudges < 3:
+            self.nudges += 1
+            notes.append(f"你这次来真正想说的事（{self.sk.presenting_problem}）到现在还没提。接下来用你自己的方式绕到它上面，"
+                         "可以只说一半、说得含糊，或者先试探一下对方。")
+            self.log.append(f"client_turn {n}: 提示主诉")
         if self.abrupt_at is not None and n >= self.abrupt_at:
             notes.append(self.cfg["client"])
             self.log.append(f"client_turn {n}: 突然挂断")
@@ -89,14 +123,19 @@ class Director:
             notes.append(self.cfg["client"])
         return "\n".join(notes)
 
-    def counselor_note(self, n_turns_so_far: int = -1) -> str:
+    def counselor_note(self, n_turns_so_far: int = -1, risk: dict | None = None) -> str:
         if n_turns_so_far == 0:
             if self.sk.scenario == "crisis_hotline":
-                return "电话刚接通，这是你的第一句话：按机构规定的开场白接听。"
+                return "电话刚接通，这是你的第一句话：按机构规定的开场白接听，简短、清楚、规范（例如「你好，这里是心理援助热线」），不要犹豫、不要口头禅。"
             return "会谈刚开始，这是你的第一句话。" + ("" if self.sk.session.session_index == "1" else "（这不是第一次见面，可以自然地接上次）")
+        notes = []
         if self.closing and self.cfg.get("counselor"):
-            return "收尾提示：" + self.cfg["counselor"]
-        return ""
+            notes.append("收尾提示：" + self.cfg["counselor"])
+        if self.closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
+            missing = [q for k, q in CRISIS_MUST_ASK.items() if str(risk.get(k, "未评估")) in ("未评估", "")]
+            if missing:
+                notes.append("挂电话之前，按培训要求你还没问到：" + "；".join(missing) + "。按你的水平自然地问（新手可能问得生硬一点）。")
+        return "\n".join(notes)
 
     def advance_time(self, turn: Turn, modality: str) -> None:
         n = len(turn.text)
@@ -112,26 +151,48 @@ class Director:
         turn.t_start = round(self.elapsed, 1)
         self.elapsed += dt
 
+    def _start_closing(self, left: int, why: str) -> None:
+        """进入收尾。若还有没发生的事件，先把它们挪到接下来几轮（每隔一轮一个），发生完再收尾。"""
+        pending = self.pending_events()
+        if pending and self.defer_close_until is None and self.abrupt_at is None:
+            at = self.client_turns + 1
+            for e in pending:
+                e.at_turn = at
+                at += 2
+            self.defer_close_until = at
+            self.log.append(f"client_turn {self.client_turns}: 收尾推迟（{why}），先发生 {[e.name for e in pending]}")
+            return
+        self.closing, self.closing_left = True, left
+        self.log.append(f"client_turn {self.client_turns}: {why}")
+
     def after_client(self, meta: dict) -> bool:
         """返回 True 表示会谈到此结束。"""
         self.client_turns += 1
         plan = meta.get("plan", {})
+        if plan.get("main_concern_raised"):
+            self.main_concern_raised = True
         if self.abrupt_at is not None and self.client_turns >= self.abrupt_at:
             self.ended_by = "client_hangup"
             return True
         self.wants_end_streak = self.wants_end_streak + 1 if plan.get("wants_to_end") else 0
-        if not self.closing and (self.client_turns >= round(self.target * 0.85) or self.wants_end_streak >= 2):
-            self.closing, self.closing_left = True, self.rng.randint(2, 4)
-            self.log.append(f"client_turn {self.client_turns}: 进入收尾（{self.ending}）")
+        if not self.closing:
+            if self.defer_close_until is not None and self.client_turns >= self.defer_close_until and not self.pending_events():
+                self._start_closing(self.rng.randint(2, 3), "推迟的收尾开始")
+            elif self.defer_close_until is None:
+                if self.client_turns >= round(self.target * 0.85) or self.wants_end_streak >= 2:
+                    self._start_closing(self.rng.randint(2, 4), f"进入收尾（{self.ending}）")
+                elif self.session_sec and self.elapsed >= self.session_sec - 5 * 60:
+                    self._start_closing(self.rng.randint(1, 3), "时间到，进入收尾")
         if self.client_turns >= int(self.target * 1.5):
             self.ended_by = "hard_cap"
             return True
         return False
 
     def after_counselor(self, meta: dict) -> bool:
-        if meta.get("plan", {}).get("close_now") and not self.closing and self.client_turns >= max(6, self.target * 0.5):
-            self.closing, self.closing_left = True, self.rng.randint(1, 3)
-            self.log.append(f"client_turn {self.client_turns}: 咨询师开始收尾")
+        time_ok = self.session_sec and self.elapsed >= self.session_sec * 0.8
+        if (meta.get("plan", {}).get("close_now") and not self.closing and self.defer_close_until is None
+                and self.client_turns >= 6 and (self.client_turns >= self.target * 0.5 or time_ok)):
+            self._start_closing(self.rng.randint(1, 2), "咨询师开始收尾")
         if self.closing:
             self.closing_left -= 1
             if self.closing_left <= 0:

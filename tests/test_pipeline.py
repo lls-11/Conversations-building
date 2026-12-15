@@ -177,3 +177,80 @@ def test_extract_json_unescaped_inner_quotes():
     d = extract_json(raw)
     assert d["core"] == "他相信“我必须做到最好”才行"
     assert d["list"][1] == "b"
+
+
+# ---------------------------------------------------------------- guards added after the first DeepSeek runs
+from dialogsim.agents.counselor import CounselorAgent, drop_unsupported  # noqa: E402
+from dialogsim.agents.director import Director  # noqa: E402
+from dialogsim.agents.guards import clamp_minimal, overused, unsupported_quotes  # noqa: E402
+from dialogsim.critique.judge import reconcile_verdict  # noqa: E402
+
+
+def test_extract_json_ignores_trailing_extra_data():
+    assert extract_json('{"a": 1}\n补充说明：{"b": 2}') == {"a": 1}
+    assert extract_json('```json\n{"a": [1, 2,]}\n```\n{"x": 0}') == {"a": [1, 2]}
+
+
+def test_judge_direction_reconciled_with_verdict():
+    assert reconcile_verdict(0.12, "合成") == (0.88, True)
+    assert reconcile_verdict(0.9, "真实") == (0.1, True)
+    assert reconcile_verdict(0.3, "真实") == (0.3, False)
+    assert reconcile_verdict(0.5, "拿不准") == (0.5, False)
+
+
+def test_overused_tics_detected():
+    texts = ["哦对了我想起来", "嗯", "哦对了还有个事", "说不上来", "哦对了今天", "这个我听到了", "这个我听到了", "这个我听到了"]
+    out = overused(texts, ["哦对了", "哈哈"])
+    assert "哦对了" in out and "这个我听到了" in out and "哈哈" not in out
+
+
+def test_unsupported_quotes_and_drop():
+    client = ["我也说不上来，反正就是没劲", "说多了也没什么用"]
+    assert unsupported_quotes("你说「没劲」，是哪种没劲？", client) == []
+    assert unsupported_quotes("你说「我好像太当回事了」，是吗", client) == ["我好像太当回事了"]
+    fixed = drop_unsupported("嗯。你说「我好像太当回事了」，是吗？然后呢", client)
+    assert "太当回事" not in fixed and fixed
+
+
+def test_clamp_minimal():
+    assert clamp_minimal("嗯。我其实也不知道该怎么说，就是最近一直这样，挺烦的。", 3) == "嗯。"
+    assert clamp_minimal("嗯，对", 3) == "嗯，对"
+
+
+def test_counselor_error_rate_capped(pool, kb):
+    prof = sample_counselor("crisis_hotline", random.Random(0), "hotline_novice")
+    agent = CounselorAgent(prof, "crisis_hotline", "phone", {"client": "来电者", "counselor": "接线员"}, "1", pool, kb,
+                           DEFAULT_REF, random.Random(1))
+    assert agent._sample_error(0) is None and agent._sample_error(1) is None   # 开场不注入
+    hits = sum(agent._sample_error(5) is not None for _ in range(4000)) / 4000
+    assert 0.15 < hits < 0.25
+
+
+def test_director_defers_closing_until_events_fire():
+    sk = sample_case("crisis_hotline", random.Random(3), "c", 3)
+    sk.session.ending_type = "情绪缓和后自然结束"
+    sk.session.target_client_turns = 40
+    from dialogsim.schema import ScheduledEvent
+    sk.session.events = [ScheduledEvent(name="哭泣", at_turn=30, note="你哭了"),
+                         ScheduledEvent(name="长时间沉默", at_turn=35, note="你沉默")]
+    d = Director(sk, random.Random(0))
+    fired_notes = []
+    for _ in range(12):
+        fired_notes.append(d.client_note())
+        d.after_client({"plan": {"wants_to_end": True, "main_concern_raised": True}})
+        if d.closing:
+            break
+    joined = "\n".join(fired_notes)
+    assert "你哭了" in joined and "你沉默" in joined and d.closing
+    assert not d.pending_events()
+
+
+def test_director_nudges_main_concern():
+    sk = sample_case("counseling_session", random.Random(4), "c", 4)
+    sk.session.events = []
+    d = Director(sk, random.Random(0))
+    notes = []
+    for _ in range(8):
+        notes.append(d.client_note())
+        d.after_client({"plan": {"main_concern_raised": False}})
+    assert any(sk.presenting_problem in n for n in notes)
