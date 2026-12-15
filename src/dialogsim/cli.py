@@ -110,7 +110,7 @@ def cmd_check(args):
             from .llm.pool import Route
 
             route = Route(r["provider"], r["model"], {k: v for k, v in r.items() if k not in ("provider", "model")})
-            route.params["max_tokens"] = 20
+            route.params["max_tokens"] = 1000 if "reasoner" in r["model"] else 20  # 推理模型的思考过程也计入 max_tokens
             try:
                 out = pool._call_route("check", route, [{"role": "user", "content": "只回复两个字：收到"}],
                                        task="check", json_mode=False, overrides={})
