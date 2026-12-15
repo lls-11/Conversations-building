@@ -116,9 +116,20 @@ def critique(turns: list[Turn], persona: Persona, prof: CounselorProfile, pool: 
     st = dialogue_stats(turns)
     sflags = stats_flags(st, ref, sk.modality)
     transcript = render_transcript(turns, sk.speaker_labels, sk.modality, ended_by=ended_by)
-    judge = run_judge(pool, transcript, len(turns), sk.scenario_label, MODALITY_LABEL.get(sk.modality, sk.modality),
-                      summarize_for_judge(st, sflags, ref))
-    fid = run_fidelity(pool, persona, prof, transcript, len(turns)) if cfg.fidelity else {"flags": []}
+    # 评审失败不应让已经生成好的对话作废：记录错误，按"未评审"处理
+    try:
+        judge = run_judge(pool, transcript, len(turns), sk.scenario_label, MODALITY_LABEL.get(sk.modality, sk.modality),
+                          summarize_for_judge(st, sflags, ref))
+    except Exception as e:  # noqa: BLE001
+        log.warning("[%s] 督导判别失败：%s", sk.case_id, str(e)[:200])
+        judge = {"p_synthetic": 1.0, "flags": [], "overall": f"判别失败：{str(e)[:120]}", "error": True}
+    fid = {"flags": []}
+    if cfg.fidelity:
+        try:
+            fid = run_fidelity(pool, persona, prof, transcript, len(turns))
+        except Exception as e:  # noqa: BLE001
+            log.warning("[%s] 一致性审核失败：%s", sk.case_id, str(e)[:200])
+            fid = {"flags": [], "notes": f"审核失败：{str(e)[:120]}", "error": True}
     return {"stats": st, "stats_flags": sflags, "judge": judge, "fidelity": fid,
             "flags": sflags + judge["flags"] + fid["flags"]}
 

@@ -50,12 +50,12 @@ providers:
 # -----------------------------------------------------------------------------
 roles:
   persona:          # 生命史访谈 + 个案概念化 + 行为转译
-    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 8000, json_mode: false}   # 推理模型不开 JSON 模式，靠解析
-    - {provider: dashscope, model: qwen-max, temperature: 0.9, max_tokens: 6000}
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 16000, json_mode: false}   # 推理模型不开 JSON 模式，靠解析
+    - {provider: dashscope, model: qwen-max, temperature: 0.9, max_tokens: 8000}
     - {provider: siliconflow, model: deepseek-ai/DeepSeek-V3, temperature: 0.9, max_tokens: 6000}
-  persona_critic:
-    - {provider: dashscope, model: qwen-max, temperature: 0.3, max_tokens: 4000}
-    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 4000}
+  persona_critic:   # 输出可能包含完整的 facts 补丁，给足长度
+    - {provider: dashscope, model: qwen-max, temperature: 0.3, max_tokens: 8000}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 8000}
   client_plan:      # 来访者"内心"：感知 → 状态更新 → 行动选择
     - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 1200}
     - {provider: siliconflow, model: deepseek-ai/DeepSeek-V3, temperature: 0.8, max_tokens: 1200}
@@ -69,12 +69,12 @@ roles:
     - {provider: dashscope, model: qwen-plus, temperature: 0.8, max_tokens: 500}
     - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 500}
   judge:            # 扮演资深督导，专门找"伪造痕迹"
-    - {provider: openrouter, model: deepseek/deepseek-chat, temperature: 0.2, max_tokens: 4000}
-    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 4000}
-    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 6000, json_mode: false}
+    - {provider: openrouter, model: deepseek/deepseek-chat, temperature: 0.2, max_tokens: 6000}
+    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 6000}
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 16000, json_mode: false}
   fidelity:         # 看人设 + 对话，检查临床一致性
-    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 6000, json_mode: false}
-    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 16000, json_mode: false}
+    - {provider: dashscope, model: qwen-max, temperature: 0.2, max_tokens: 6000}
   revise:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 800}
     - {provider: dashscope, model: qwen-plus, temperature: 0.9, max_tokens: 800}

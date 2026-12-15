@@ -15,10 +15,10 @@ providers:
 
 roles:
   persona:
-    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 8000, json_mode: false}
-    - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 6000}
-  persona_critic:
-    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 16000, json_mode: false}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 8000}
+  persona_critic:   # 输出可能包含完整的 facts 补丁，给足长度
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.3, max_tokens: 8000}
   client_plan:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 1200}
   client_speak:
@@ -28,9 +28,9 @@ roles:
   counselor_speak:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 500}
   judge:
-    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 6000}
   fidelity:
-    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 4000}
+    - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 6000}
   revise:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.9, max_tokens: 800}
   summarize:

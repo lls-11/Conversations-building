@@ -64,7 +64,11 @@ def build_persona(sk: CaseSkeleton, pool: LLMPool, kb: KnowledgeBase, *, critic:
     # 4) 督导审核（防平均病人 / 漫画化 / 因果过整齐 / 语言与身份不符）
     if critic:
         view = persona.model_dump(exclude={"interview"})
-        res = pool.chat_json("persona_critic", render("persona_critic", persona=view), task="persona.critic")
+        try:
+            res = pool.chat_json("persona_critic", render("persona_critic", persona=view), task="persona.critic")
+        except Exception as e:  # noqa: BLE001 —— 审核是可选步骤，失败不应让整个案例作废
+            log.warning("[%s] 人设审核失败，使用未审核的人设：%s", sk.case_id, str(e)[:200])
+            res = {"issues": [f"人设审核失败：{str(e)[:120]}"], "patches": {}}
         persona.critic_notes = res.get("issues", []) or []
         for k, v in (res.get("patches") or {}).items():
             if not v:
