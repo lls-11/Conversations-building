@@ -77,5 +77,6 @@ dialogsim run --scenario counseling_session -n 2 -j 1 -v
 | `401` / `403` | key 无效或没有该模型的权限；DeepSeek 报 `Authentication Fails ... is invalid` 时，到平台控制台确认 key 是否完整复制、是否已被删除 |
 | `404` / `model not found` | 模型名写错，或平台已改名 |
 | `data_inspection_failed` / `Content Exists Risk` | 云端内容审核拦截了自伤相关内容，程序会自动切到下一个路由；频繁发生时建议为该角色加一个备选平台，或部署本地模型 |
+| `402 Insufficient Balance` | 账户余额不足，到平台充值；程序不会重试，会直接换下一个路由 |
 | 限流 `429` | 降低 `-j` 并行数；程序会自动指数退避重试 |
 | 在云端开发环境中运行时连接被拒 | 该环境的网络白名单没有放行这个 API 域名，需在环境设置里放行并保存 key |

@@ -202,8 +202,8 @@ class LLMPool:
                         log.warning("[%s] %s 内容审核拦截，切换下一个路由", role, route.provider)
                         break
                     status = getattr(e, "status_code", None)
-                    if status in (400, 401, 403, 404, 422):
-                        break  # 参数/鉴权/模型名错误：重试无意义
+                    if status in (400, 401, 402, 403, 404, 422):
+                        break  # 参数/鉴权/余额/模型名错误：重试无意义
                     if attempt < max_retries:
                         time.sleep(min(30, (2**attempt) + random.random()))
         raise LLMError(f"角色 {role} 的所有路由都失败或不可用：\n" + "\n".join(errors[-6:]) if errors else
