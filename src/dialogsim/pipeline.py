@@ -45,6 +45,7 @@ class RunConfig:
     accept_p: float = 0.35            # 判别器认为"合成概率"低于此值即接受
     fidelity: bool = True
     summary_every: int = 16
+    n_candidates: int = 2             # 每句话生成几个候选，按确定性扣分挑一个
 
 
 # ------------------------------------------------------------------ simulation
@@ -57,8 +58,9 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
              cfg: RunConfig, *, prefix: list[Turn] | None = None, correction: dict | None = None) -> tuple[list[Turn], Director]:
     sk = persona.skeleton
     labels = sk.speaker_labels
-    client = ClientAgent(persona, pool, kb, ref, rng)
-    couns = CounselorAgent(prof, sk.scenario, sk.modality, labels, sk.session.session_index, pool, kb, ref, rng)
+    client = ClientAgent(persona, pool, kb, ref, rng, n_candidates=cfg.n_candidates)
+    couns = CounselorAgent(prof, sk.scenario, sk.modality, labels, sk.session.session_index, pool, kb, ref, rng,
+                           n_candidates=cfg.n_candidates)
     director = Director(sk, rng)
     turns: list[Turn] = [t.model_copy(deep=True) for t in (prefix or [])]
     summary, summarized_upto = "", 0
@@ -79,6 +81,7 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
         speaker = director.first_speaker
 
     corr_left = (correction or {}).get("turns", 0)
+    double = False
     typo_rate = float((persona.idiolect or {}).get("typo_rate", 0) or 0)
     while len(turns) < 400:
         if len(turns) - summarized_upto > cfg.summary_every:
@@ -89,8 +92,9 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             corr = (correction or {}).get(speaker, "")
             corr_left -= 1
         if speaker == "client":
-            note = "\n".join(x for x in (director.client_note(), corr) if x)
+            note = "\n".join(x for x in (director.client_note(double), corr) if x)
             text, meta = client.step(turns, summary, note, director.scene("client"))
+            meta["double_text"] = double
             if sk.modality == "text" and typo_rate:
                 meta["pre_typo"] = text
                 text = apply_typos(text, typo_rate, rng)
@@ -100,10 +104,11 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             turns.append(t)
             if director.after_client(meta):
                 break
-            speaker = "counselor"
+            double = director.wants_double_text() and not double
+            speaker = "client" if double else "counselor"
         else:
-            note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk), corr) if x)
-            text, meta = couns.step(turns, summary, note, director.scene("counselor"))
+            note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk, turns[-1] if turns else None), corr) if x)
+            text, meta = couns.step(turns, summary, note, director.scene("counselor"), closing=director.closing)
             meta.update(director_note=note, snap=couns.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
             director.advance_time(t, sk.modality)
@@ -243,16 +248,20 @@ def export_record(sess: Session, persona: Persona, prof: CounselorProfile, final
     for t in sess.turns:
         plan = t.meta.get("plan", {})
         ann = {"director_note": t.meta.get("director_note") or None}
+        if t.meta.get("candidates"):
+            ann["candidates"] = t.meta["candidates"]
         if t.speaker == "client":
-            ann.update(action=plan.get("action"), perception=plan.get("perception"), state=t.meta.get("state"),
+            ann.update(uptake=plan.get("uptake"), double_text=t.meta.get("double_text") or None, action=plan.get("action"), perception=plan.get("perception"), state=t.meta.get("state"),
                        revealed=plan.get("reveal_fact_ids"), explicitness=plan.get("explicitness"))
         else:
-            ann.update(intent=plan.get("intent"), noticed=plan.get("noticed"), injected_error=t.meta.get("injected_error"),
+            ann.update(move=t.meta.get("move"), sampled_move=t.meta.get("sampled_move"), intent=plan.get("intent"),
+                       noticed=plan.get("noticed"), injected_error=t.meta.get("injected_error"),
                        risk_checklist=t.meta.get("risk_checklist"))
         if t.meta.get("revisions"):
             ann["revisions"] = t.meta["revisions"]
         turns_out.append({"idx": t.idx, "speaker": t.speaker, "role_label": sk.speaker_labels[t.speaker], "text": t.text,
-                          "t_start": t.t_start, "silence_sec": t.meta.get("silence_sec"), "annotations": ann})
+                          "t_start": t.t_start, "msg_t": t.meta.get("msg_t"), "silence_sec": t.meta.get("silence_sec"),
+                          "annotations": ann})
     return {
         "id": sess.case_id, "synthetic": True, "generator": "dialogsim/0.1.0",
         "scenario": sk.scenario, "modality": sk.modality, "speaker_labels": sk.speaker_labels,

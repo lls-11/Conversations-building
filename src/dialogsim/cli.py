@@ -132,6 +132,19 @@ def cmd_calibrate(args):
     print(json.dumps(calibrate(args.paths), ensure_ascii=False, indent=1))
 
 
+def cmd_compare(args):
+    from .evaluation import compare_runs, flag_tally
+
+    res = compare_runs(_pool(args), args.a, args.b)
+    res["flags_A"], res["flags_B"] = flag_tally(args.a), flag_tally(args.b)
+    text = json.dumps(res, ensure_ascii=False, indent=1)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(json.dumps({k: res[k] for k in ("pairs", "B_more_real", "A_more_real", "tie", "A", "B")}, ensure_ascii=False, indent=1))
+    for c in res["cases"]:
+        print(f"- {c['id']}: {c['result']}  （两次投票 {c['votes']}）")
+
+
 def cmd_blindtest(args):
     from .evaluation import make_blind_packet, score_blind_test
 
@@ -188,6 +201,12 @@ def main(argv=None):
     p = sub.add_parser("calibrate", parents=[common])
     p.add_argument("paths", nargs="+")
     p.set_defaults(func=cmd_calibrate)
+
+    p = sub.add_parser("compare", parents=[common], help="同一 seed 的两个版本两两对比：哪个更像真实会谈")
+    p.add_argument("--a", nargs="+", required=True, help="旧版本的输出目录")
+    p.add_argument("--b", nargs="+", required=True, help="新版本的输出目录")
+    p.add_argument("--out", default=None, help="把完整结果（含每对的理由）写到这个 JSON 文件")
+    p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("blindtest", parents=[common])
     p.add_argument("action", choices=["make", "score"])

@@ -266,3 +266,70 @@ def test_director_nudges_main_concern():
         notes.append(d.client_note())
         d.after_client({"plan": {"main_concern_raised": False}})
     assert any(sk.presenting_problem in n for n in notes)
+
+
+# ---------------------------------------------------------------- v4: 话轮层面的分布控制与候选挑选
+from dialogsim.agents.guards import penalty  # noqa: E402
+from dialogsim.agents.moves import sample_counselor_move, sample_uptake  # noqa: E402
+
+
+def test_counselor_moves_follow_distribution_and_constraints():
+    rng = random.Random(0)
+    w = {"最小鼓励": 0.5, "开放式提问": 0.5}
+    # 同一做法不连用三次
+    assert all(sample_counselor_move(rng, w, ["最小鼓励", "最小鼓励"], False) == "开放式提问" for _ in range(50))
+    # 最近三轮已有两次提问，提问类降权
+    picks = Counter(sample_counselor_move(rng, w, ["开放式提问", "最小鼓励", "开放式提问"], False) for _ in range(2000))
+    assert picks["最小鼓励"] > 2.5 * picks["开放式提问"]
+    # 对方刚问了问题，多数先回答
+    asked = Counter(sample_counselor_move(rng, w, [], True) for _ in range(2000))
+    assert asked["回答对方的问题"] / 2000 > 0.65
+
+
+def test_uptake_depends_on_style_and_trust():
+    rng = random.Random(1)
+    def share(styles, trust, k, move="开放式提问"):
+        c = Counter(sample_uptake(rng, styles, {"trust": trust}, move, "那你当时是什么感觉呢？") for _ in range(3000))
+        return c[k] / 3000
+    assert share(["防御带刺"], 2, "不认同") > 2 * share(["讨好顺从"], 8, "不认同")
+    assert share(["寡言挤牙膏"], 5, "敷衍") > share(["话多细节泛滥"], 5, "敷衍")
+    assert share([], 5, "直接接") < 0.6      # 不是每轮都认真回答
+
+
+def test_disclosure_ladder(pool, kb):
+    from dialogsim.agents.client import ClientAgent
+    from dialogsim.persona import build_persona
+    sk = sample_case("crisis_hotline", random.Random(2), "d", 2)
+    persona = build_persona(sk, pool, kb, critic=False)
+    agent = ClientAgent(persona, pool, kb, DEFAULT_REF, random.Random(0))
+    deep = next(f.id for f in persona.facts if f.layer == "deep")
+    mid = next(f.id for f in persona.facts if f.layer == "middle")
+    plan = agent._sanitize({"action": "回答", "reveal_fact_ids": [deep, mid], "explicitness": "full", "state": {}})
+    assert plan["reveal_fact_ids"] == [deep] and plan["explicitness"] == "hint"
+    agent.mentions[deep] = 2
+    plan = agent._sanitize({"action": "回答", "reveal_fact_ids": [deep], "explicitness": "full", "state": {}})
+    assert plan["explicitness"] == "full"
+
+
+def test_penalty_prefers_single_function_counselor_turn():
+    kw = dict(speaker="counselor", target=8, own_prev=[], other_prev=["我也说不上来，就是睡不着"], avoid=[], no_question=True)
+    formula, _ = penalty("嗯嗯，睡不着挺正常的，很多人都会这样。那你睡不着的时候一般会想些什么呢？", **kw)
+    simple, _ = penalty("睡不着……", **kw)
+    assert simple < formula
+    insight, why = penalty("我现在才意识到，可能是因为我小时候没人管我。", speaker="client", target=20, own_prev=[],
+                           other_prev=[], avoid=[])
+    assert any("自我分析" in w for w in why)
+
+
+def test_text_double_texting_and_timestamps(tmp_path, pool, kb):
+    rec = None
+    for seed in range(1, 40):
+        sk = sample_case("counseling_session", random.Random(seed), "x", seed)
+        if sk.modality == "text":
+            rec = run_case("x", seed, pool, kb, tmp_path, RunConfig(scenario="counseling_session", fidelity=False))
+            break
+    assert rec is not None
+    t = [x["t_start"] for x in rec["turns"]]
+    assert t == sorted(t)
+    gaps = [b - a for a, b in zip(t, t[1:])]
+    assert max(gaps) > 3 * (sum(gaps) / len(gaps))     # 有长尾：偶尔很久才回

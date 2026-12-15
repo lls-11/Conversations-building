@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import random
 
 from ..schema import CaseSkeleton, Turn
@@ -33,6 +34,13 @@ ENDINGS = {
 }
 
 
+# 收尾方式：真实会谈的结尾大多很短、不升华；判别器在 8/8 个案例里都指出了"整齐闭环"
+CLOSING_STYLES = {"简短": 0.6, "带一句小结": 0.25, "来访者先走": 0.15}
+CLOSING_NOTES = {
+    "简短": "收尾就一两句话。不要总结今天谈了什么，不要说鼓励、肯定、展望的话（比如「说出来就好」「你已经很不容易了」）。",
+    "带一句小结": "可以用一句话提一下今天说到的某一件事，但不要升华、不要正面展望、不要替对方下结论。",
+}
+DOUBLE_TEXT_STYLES = {"话多细节泛滥": 2.0, "情绪激动难以平复": 1.8, "绕圈跑题": 1.4, "寡言挤牙膏": 0.4}
 EARLY_ENDINGS = {"来电者突然挂断", "来电者敷衍或拒绝继续", "来访者提前想结束"}
 SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
 MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
@@ -55,6 +63,22 @@ class Director:
         self.wants_end_streak = 0
         self.main_concern_raised = False
         self.nudges = 0
+        styles = dict(CLOSING_STYLES)
+        if sk.modality in ("face_to_face", "video") and sk.scenario != "crisis_hotline":
+            styles.pop("来访者先走")       # 面谈里来访者起身就走很少见
+        r, acc = rng.random() * sum(styles.values()), 0.0
+        self.closing_style = "简短"
+        for k, w in styles.items():
+            acc += w
+            if r < acc:
+                self.closing_style = k
+                break
+        p = 0.10 if sk.modality == "text" else 0.0
+        for s in sk.conversational_styles:
+            p *= DOUBLE_TEXT_STYLES.get(s, 1.0)
+        if sk.attachment == "焦虑型":
+            p *= 1.4
+        self.p_double_text = min(p, 0.3)
         self.ended_by = ""
         self.log: list[str] = []
         self.abrupt_at = int(self.target * rng.uniform(0.5, 0.95)) if self.cfg.get("abrupt") else None
@@ -97,9 +121,11 @@ class Director:
             base += "（你正在收尾）"
         return base
 
-    def client_note(self) -> str:
+    def client_note(self, double_text: bool = False) -> str:
         n = self.client_turns + 1  # 即将说出的这一轮
         notes = []
+        if double_text:
+            notes.append("你刚发完上一条，对方还没回，你又接着发：补一句、改口、或者问对方还在不在。很短。")
         if n == 1:
             if self.sk.modality == "text":
                 notes.append(f"这是你发出的第一条消息。你为什么现在来找（{self.sk.call_motive}），决定了你怎么开口。")
@@ -120,18 +146,25 @@ class Director:
         if self.abrupt_at is not None and n >= self.abrupt_at:
             notes.append(self.cfg["client"])
             self.log.append(f"client_turn {n}: 突然挂断")
+        elif self.closing and self.closing_style == "来访者先走":
+            notes.append("你这边突然有事得马上走（有人叫你、要上班、要睡了、手机快没电），匆匆说一句就结束，话可能没说完。")
+            self.log.append(f"client_turn {n}: 来访者先走")
         elif self.closing and self.cfg.get("client"):
             notes.append(self.cfg["client"])
         return "\n".join(notes)
 
-    def counselor_note(self, n_turns_so_far: int = -1, risk: dict | None = None) -> str:
+    def counselor_note(self, n_turns_so_far: int = -1, risk: dict | None = None, last: Turn | None = None) -> str:
         if n_turns_so_far == 0:
             if self.sk.scenario == "crisis_hotline":
                 return "电话刚接通，这是你的第一句话：按机构规定的开场白接听，简短、清楚、规范（例如「你好，这里是心理援助热线」），不要犹豫、不要口头禅。"
             return "会谈刚开始，这是你的第一句话。" + ("" if self.sk.session.session_index == "1" else "（这不是第一次见面，可以自然地接上次）")
         notes = []
+        if last is not None and last.speaker == "client" and (last.meta.get("silence_sec") or 0) >= 12:
+            notes.append(f"对方有好一会儿（大约 {last.meta['silence_sec']} 秒）没出声。真实情况下你可能会轻声确认对方还在不在，也可能继续等。")
         if self.closing and self.cfg.get("counselor"):
             notes.append("收尾提示：" + self.cfg["counselor"])
+        if self.closing and self.closing_style in CLOSING_NOTES:
+            notes.append(CLOSING_NOTES[self.closing_style])
         if self.closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
             missing = [q for k, q in CRISIS_MUST_ASK.items() if str(risk.get(k, "未评估")) in ("未评估", "")]
             if missing:
@@ -142,9 +175,22 @@ class Director:
         n = len(turn.text)
         action = (turn.meta.get("plan") or {}).get("action", "")
         if modality == "text":
-            dt = n / (1.5 if turn.speaker == "client" else 2.5) + self.rng.uniform(5, 50)
-        else:
-            dt = n / 4.0 + self.rng.uniform(0.5, 3)
+            # 文字聊天：先是回复延迟（对数正态、长尾：偶尔好几分钟才回），再按打字速度逐条发出
+            client = turn.speaker == "client"
+            median = 8 if turn.meta.get("double_text") else (35 if client else 22)
+            latency = math.exp(math.log(median) + self.rng.gauss(0, 0.9))
+            if self.rng.random() < 0.05:
+                latency *= self.rng.uniform(3, 8)
+            t = self.elapsed + latency
+            stamps = []
+            for m in [x for x in turn.text.splitlines() if x.strip()] or ["……"]:
+                t += len(m) / (1.2 if client else 2.2) + self.rng.uniform(1, 6)
+                stamps.append(round(t, 1))
+            turn.meta["msg_t"] = stamps
+            turn.t_start = stamps[0]
+            self.elapsed = stamps[-1]
+            return
+        dt = n / 4.0 + self.rng.uniform(0.5, 3)
         if action in ("沉默",) or "[沉默" in turn.text:
             silence = self.rng.uniform(5, 40)
             turn.meta["silence_sec"] = round(silence)
@@ -166,7 +212,9 @@ class Director:
             self.log.append(f"client_turn {self.client_turns}: 收尾推迟（{why}），先发生 {first.name}；取消 {[e.name for e in rest]}")
             return
         self.closing, self.closing_left = True, left
-        self.log.append(f"client_turn {self.client_turns}: {why}")
+        if self.closing_style == "来访者先走" and self.abrupt_at is None:
+            self.closing_left = 99          # 由来访者那一轮结束，不让咨询师的收尾倒计时抢先
+        self.log.append(f"client_turn {self.client_turns}: {why}（{self.closing_style}）")
 
     def after_client(self, meta: dict) -> bool:
         """返回 True 表示会谈到此结束。"""
@@ -187,10 +235,17 @@ class Director:
                     self._start_closing(self.rng.randint(2, 4), f"进入收尾（{self.ending}）")
                 elif self.session_sec and self.elapsed >= self.session_sec - 5 * 60:
                     self._start_closing(self.rng.randint(1, 3), "时间到，进入收尾")
+        if self.closing and self.closing_style == "来访者先走" and any("来访者先走" in x for x in self.log):
+            self.ended_by = "client_left"
+            return True
         if self.client_turns >= int(self.target * 1.5):
             self.ended_by = "hard_cap"
             return True
         return False
+
+    def wants_double_text(self) -> bool:
+        """文字聊天里来访者连发两轮（对方还没回就又发）。收尾阶段不连发。"""
+        return not self.closing and self.client_turns >= 2 and self.rng.random() < self.p_double_text
 
     def after_counselor(self, meta: dict) -> bool:
         time_ok = self.session_sec and self.elapsed >= self.session_sec * 0.8

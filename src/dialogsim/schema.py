@@ -104,6 +104,7 @@ class CounselorProfile(_Loose):
     habits: list[str] = Field(default_factory=list)
     catchphrases: list[str] = Field(default_factory=list)
     errors: list[dict[str, Any]] = Field(default_factory=list)
+    moves: dict[str, float] | None = None   # 本轮做法的分布；不填用 agents/moves.py 里的默认值
     error_rate: float | None = None     # 每轮犯错总概率；不填则取 min(各 prob 之和, 0.2)
 
 

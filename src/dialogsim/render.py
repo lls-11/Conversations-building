@@ -38,10 +38,12 @@ def render_transcript(turns: list[Turn], labels: dict[str, str], modality: str, 
         base = clock_start_min if clock_start_min is not None else 22 * 60 + 13
         for t in turns:
             msgs = [m.strip() for m in t.text.splitlines() if m.strip()] or ["……"]
+            stamps = t.meta.get("msg_t") or []
             for j, m in enumerate(msgs):
                 prefix = f"[{t.idx}] " if numbered and j == 0 else ("     " if numbered else "")
-                lines.append(f"{prefix}{_fmt_clock(base, t.t_start + j * 8)} {labels[t.speaker]}：{m}")
-        if ended_by == "client_hangup":
+                sec = stamps[j] if j < len(stamps) else t.t_start + j * 8
+                lines.append(f"{prefix}{_fmt_clock(base, sec)} {labels[t.speaker]}：{m}")
+        if ended_by in ("client_hangup", "client_left"):
             lines.append(f"（{labels['client']}已离开会话）")
         return "\n".join(lines)
 
@@ -55,6 +57,6 @@ def render_transcript(turns: list[Turn], labels: dict[str, str], modality: str, 
                 text = f"[沉默 {sec}秒]"
         prefix = f"[{t.idx}] " if numbered else ""
         lines.append(f"{prefix}{labels[t.speaker]}：{text}")
-    if ended_by == "client_hangup":
+    if ended_by in ("client_hangup", "client_left") and modality == "phone":
         lines.append(f"[{labels['client']}挂断]")
     return "\n".join(lines)

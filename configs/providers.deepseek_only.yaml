@@ -27,7 +27,8 @@ roles:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.6, max_tokens: 1200}
   counselor_speak:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.8, max_tokens: 500}
-  judge:
+  judge:      # 判别器用推理模型：它决定数据的去留和版本间对比，值得多花一点；失败时退回 chat
+    - {provider: deepseek, model: deepseek-reasoner, max_tokens: 32000, json_mode: false}
     - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 6000}
   fidelity:
     - {provider: deepseek, model: deepseek-chat, temperature: 0.2, max_tokens: 6000}

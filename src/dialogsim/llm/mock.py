@@ -99,6 +99,9 @@ class MockBackend:
                 {"turn_ids": [rng.randint(1, 6)], "tell_id": "T202", "level": "L2", "scope": "local",
                  "evidence": "咨询师连续使用'反映+开放式提问'公式", "fix_hint": "改成更短、更口语的回应"}
                 for _ in range(n)], "overall": "整体可信，但咨询师回应偏模板。"}, ensure_ascii=False)
+        if head == "compare":
+            return json.dumps({"tells_a": ["[3] 套话"], "tells_b": ["[5] 太顺"], "more_real": rng.choice(["甲", "乙"]),
+                               "confidence": 0.6, "reason": "占位"}, ensure_ascii=False)
         if head == "fidelity":
             return json.dumps({"score": 4, "flags": [], "notes": "与人设基本一致。"}, ensure_ascii=False)
         if head == "revise":

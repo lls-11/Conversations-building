@@ -29,9 +29,77 @@ def _load_jsonl(paths: list[str | Path]) -> list[dict]:
 
 
 def _turns(d: dict) -> list[Turn]:
-    return [Turn(idx=i + 1, speaker=t["speaker"], text=t["text"], t_start=t.get("t_start", 0) or 0,
-                 meta={"silence_sec": t.get("silence_sec")} if t.get("silence_sec") else {})
-            for i, t in enumerate(d["turns"])]
+    out = []
+    for i, t in enumerate(d["turns"]):
+        meta = {k: t[k] for k in ("silence_sec", "msg_t") if t.get(k)}
+        out.append(Turn(idx=i + 1, speaker=t["speaker"], text=t["text"], t_start=t.get("t_start", 0) or 0, meta=meta))
+    return out
+
+
+def render_record(d: dict) -> str:
+    return render_transcript(_turns(d), d["speaker_labels"], d["modality"], ended_by=d.get("ended_by", ""))
+
+
+# ------------------------------------------------------------------ 版本对比（同一 seed，两两比较）
+MODALITY_LABEL = {"phone": "电话录音转写", "text": "文字聊天记录", "face_to_face": "面谈录音转写", "video": "视频会谈转写"}
+
+
+def compare_pair(pool, rec_a: dict, rec_b: dict) -> dict:
+    """同一个案的两个版本交给督导模型对比；两种顺序各问一次，抵消"先看到的更像真"之类的位置偏差。"""
+    from .prompts import render
+
+    sk = rec_a["case"]["skeleton"]
+    ta, tb = render_record(rec_a), render_record(rec_b)
+    votes, details = [], []
+    for first, second, order in ((ta, tb, "AB"), (tb, ta, "BA")):
+        res = pool.chat_json("judge", render("compare", a=first, b=second, scene_label=sk["scenario_label"],
+                                             modality=MODALITY_LABEL.get(rec_a["modality"], rec_a["modality"])), task="compare")
+        pick = str(res.get("more_real", ""))
+        winner_first = "甲" in pick and "乙" not in pick
+        winner = ("A" if winner_first else "B") if order == "AB" else ("B" if winner_first else "A")
+        votes.append(winner)
+        details.append({"order": order, "winner": winner, "confidence": res.get("confidence"), "reason": res.get("reason"),
+                        "tells_first": res.get("tells_a"), "tells_second": res.get("tells_b")})
+    result = votes[0] if votes[0] == votes[1] else "tie"
+    return {"id": rec_a["id"], "result": result, "votes": votes, "details": details}
+
+
+def compare_runs(pool, dirs_a: list[str | Path], dirs_b: list[str | Path]) -> dict:
+    """两个版本（各自一个或多个输出目录）按个案 id 配对比较。"""
+    def load(dirs):
+        out = {}
+        for d in dirs:
+            p = Path(d) / "dialogues.jsonl"
+            if p.exists():
+                for r in _load_jsonl([p]):
+                    out[r["id"]] = r
+        return out
+    A, B = load(dirs_a), load(dirs_b)
+    pairs = [(A[k], B[k]) for k in sorted(set(A) & set(B))]
+    results = [compare_pair(pool, a, b) for a, b in pairs]
+    tally = Counter(r["result"] for r in results)
+
+    def summ(recs):
+        ps = [r["quality"]["p_synthetic"] for r in recs]
+        return {"n": len(recs), "p_synthetic_mean": round(statistics.mean(ps), 3) if ps else None,
+                "turns_mean": round(statistics.mean(len(r["turns"]) for r in recs), 1) if recs else None}
+    return {"pairs": len(pairs), "B_more_real": tally["B"], "A_more_real": tally["A"], "tie": tally["tie"],
+            "A": summ([a for a, _ in pairs]), "B": summ([b for _, b in pairs]), "cases": results}
+
+
+def flag_tally(dirs: list[str | Path]) -> dict:
+    """各版本里判别器指出的破绽类别统计（每个案例每类只计一次）。"""
+    from .critique.stats import load_tells
+    names = {t["id"]: t["name"] for t in load_tells()}
+    cnt, n = Counter(), 0
+    for d in dirs:
+        p = Path(d) / "dialogues.jsonl"
+        if not p.exists():
+            continue
+        for r in _load_jsonl([p]):
+            n += 1
+            cnt.update({f["tell_id"] for f in r["quality"]["remaining_flags"] if f.get("source") != "stats"})
+    return {"cases": n, "tells": [{"id": k, "name": names.get(k, ""), "cases": v} for k, v in cnt.most_common()]}
 
 
 # ------------------------------------------------------------------ calibrate

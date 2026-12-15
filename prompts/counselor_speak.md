@@ -17,7 +17,8 @@
 最近的对话：
 {{recent}}
 
-你这一轮的意图：{{intent}}
+这一轮你只做这一件事：{{intent}}
+（不要顺手再加安慰、道理或者提问。）
 要表达的意思：{{content_notes}}
 长度：{{length_hint}}
 {{modality_rules}}

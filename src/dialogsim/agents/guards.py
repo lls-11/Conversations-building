@@ -6,8 +6,10 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
+from functools import lru_cache
 
 # 两边各自最容易被模型用成"签名"的说法。只用于计数，不是禁用词表：用得少是正常的，用得多才拦。
 CLIENT_TICS = ["哦对了", "对了", "哈哈", "说不上来", "有点那个", "反正就是", "怎么说呢", "我是不是", "跑题", "想太多", "想多了",
@@ -128,3 +130,91 @@ def message_count(rng, target: int) -> int:
     cap = 1 + target // 25
     n = 1 if r < 0.5 else 2 if r < 0.78 else 3 if r < 0.92 else 4
     return max(1, min(n, cap))
+
+
+# ---------------------------------------------------------------- 候选打分（best-of-N）
+# 每句话生成多个候选，按下面的扣分挑破绽最少的那个。挑选发生在下一句生成之前，所以不会像事后修订那样让后文接不上。
+INSIGHT = re.compile(r"意识到|原来我|我发现我|我才明白|我明白了|才发现|可能是因为我?小时候|跟.{0,10}有关系?|所以我才|一直以来我|"
+                     r"这就是为什么|模式|根源|内在|原生家庭|童年|创伤|安全感|被看见|边界感")
+POSITIVE_REFRAME = re.compile(r"说出来就好|说出来(本身)?就(是|很|已经)|不算没用|很勇敢|你已经很(棒|不容易|努力)|你做得很好|"
+                              r"给自己一点时间|一步一步来|慢慢会好|会好起来|你并不孤单|谢谢你(愿意)?(说|分享|告诉)")
+NORMALIZE = re.compile(r"挺正常|很正常|不奇怪|没关系|不矫情|不丢人|可以理解|很多人都|谁都会|不算(啥|什么)|不傻|不怪你")
+
+
+@lru_cache(maxsize=1)
+def _tell_patterns() -> dict[str, list[re.Pattern]]:
+    from ..critique.stats import load_tells
+    out: dict[str, list[re.Pattern]] = {"client": [], "counselor": []}
+    for t in load_tells():
+        for p in t.get("patterns") or []:
+            spk = t.get("speaker", "both")
+            for side in ("client", "counselor"):
+                if spk in ("both", side):
+                    out[side].append(re.compile(p))
+    return out
+
+
+def n_questions(text: str) -> int:
+    return text.count("？") + text.count("?")
+
+
+def ends_with_question(text: str) -> bool:
+    t = text.strip()
+    return t.endswith(("？", "?")) or bool(re.search(r"[吗呢]$", t))
+
+
+def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_prev: list[str],
+            avoid: list[str], no_question: bool = False) -> tuple[float, list[str]]:
+    """一句候选话的扣分（越低越好）和原因。全部是确定性检查。"""
+    why: list[str] = []
+    score = 0.0
+    n = len(_norm(text)) or 1
+    dev = abs(math.log((n + 1) / (max(target, 1) + 1)))
+    score += dev
+    if target <= 5 and n > 12:
+        score += 3
+        why.append("该极短却写长了")
+    for w in avoid:
+        if w in text:
+            score += 2
+            why.append(f"用了已超量的「{w}」")
+    if any(overlap(text, p) >= 0.7 for p in own_prev[-12:] if len(p) > 6):
+        score += 3
+        why.append("和自己前面的话几乎一样")
+    hits = sum(1 for p in _tell_patterns()[speaker] if p.search(text))
+    if hits:
+        score += 3 * hits
+        why.append(f"命中 AI 腔正则 {hits} 处")
+    if speaker == "client":
+        if INSIGHT.search(text):
+            score += 4
+            why.append("来访者在做心理学式的自我分析")
+    else:
+        bad = unsupported_quotes(text, other_prev)
+        if bad:
+            score += 6 * len(bad)
+            why.append(f"引用了对方没说过的「{'」「'.join(bad)}」")
+        if POSITIVE_REFRAME.search(text):
+            score += 3
+            why.append("正面赋义/鸡汤")
+        q = n_questions(text)
+        if q >= 2:
+            score += 2
+            why.append("一轮问了两个以上问题")
+        if no_question and q:
+            score += 3
+            why.append("这一轮不该提问")
+        if q and NORMALIZE.search(text) and n > 20:
+            score += 2
+            why.append("「正常化 + 提问」套路")
+    return round(score, 2), why
+
+
+def choose(cands: list[str], scorer) -> tuple[str, list[dict]]:
+    """从候选里挑扣分最低的；返回所选文本与每个候选的打分记录。"""
+    scored = []
+    for c in cands:
+        s, why = scorer(c)
+        scored.append({"text": c, "score": s, "why": why})
+    best = min(range(len(scored)), key=lambda i: scored[i]["score"])
+    return cands[best], scored

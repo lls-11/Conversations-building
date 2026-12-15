@@ -30,6 +30,7 @@
 {{recent}}
 
 你此刻的感受：{{perception}}（情绪：{{affect}}）
+你怎么接对方刚才那句：{{uptake_block}}
 你这一轮打算：{{action}}
 你想表达的意思：{{content_notes}}
 {{reveal_block}}
