@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agents import ClientAgent, CounselorAgent, Director
-from .agents.common import format_turns, modality_rules
+from .agents.common import chat_style, format_turns, modality_rules
 from .agents.counselor import drop_unsupported
 from .agents.guards import clamp_minimal, revision_problem, unsupported_quotes
 from .critique import dialogue_stats, load_ref, revise_turn, run_fidelity, run_judge, stats_flags, summarize_for_judge
@@ -50,6 +50,8 @@ class RunConfig:
     personas_from: str | None = None  # 复用某次运行的来访者画像（同 seed 对比时只改变对话生成这一环）
     resume: bool = False              # 从 out_dir/partial/ 里保存的断点继续（余额用完、网络中断之后）
 
+
+MIN_TEXT_TYPO = 0.02
 
 # ------------------------------------------------------------------ simulation
 def _summarize(pool: LLMPool, previous: str, new_turns: list[Turn], labels: dict) -> str:
@@ -95,6 +97,8 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
     corr_left = (correction or {}).get("turns", 0)
     double, couns_note = False, ""
     typo_rate = float((persona.idiolect or {}).get("typo_rate", 0) or 0)
+    if sk.modality == "text":
+        typo_rate = max(typo_rate, MIN_TEXT_TYPO)   # 71 轮一个错字都没有，本身就是破绽
     while len(turns) < 400:
         if len(turns) - summarized_upto > cfg.summary_every:
             summary = _summarize(pool, summary, turns[summarized_upto: len(turns) - 8], labels)
@@ -117,9 +121,9 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
                     break
                 double, speaker = False, "counselor"
                 continue
-            if sk.modality == "text" and typo_rate:
+            if sk.modality == "text":
                 meta["pre_typo"] = text
-                text = apply_typos(text, typo_rate, rng)
+                text = apply_typos(chat_style(text, rng), typo_rate, rng)
             meta.update(director_note=note, snap=client.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="client", text=text, meta=meta)
             director.advance_time(t, sk.modality)
@@ -133,6 +137,8 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
                                           couns_note, corr) if x)
             couns_note = ""
             text, meta = couns.step(turns, summary, note, director.scene("counselor"), closing=director.counselor_closing)
+            if sk.modality == "text":
+                text = chat_style(text, rng)
             meta.update(director_note=note, snap=couns.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
             director.advance_time(t, sk.modality)

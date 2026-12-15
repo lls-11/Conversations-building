@@ -13,7 +13,8 @@ from functools import lru_cache
 
 # 两边各自最容易被模型用成"签名"的说法。只用于计数，不是禁用词表：用得少是正常的，用得多才拦。
 CLIENT_TICS = ["哦对了", "对了", "哈哈", "说不上来", "有点那个", "反正就是", "怎么说呢", "我是不是", "跑题", "想太多", "想多了",
-               "就那样", "矫情", "好的好的", "你别当真", "随口", "也没啥用", "也没什么用"]
+               "就那样", "矫情", "好的好的", "你别当真", "随口", "也没啥用", "也没什么用",
+               "也不是", "倒也没有", "倒也不是", "倒说不上", "奇不奇怪", "会不会很奇怪"]
 COUNSELOR_TICS = ["嗯嗯", "我听到了", "我听见了", "是这样啊", "我明白", "先搁这儿", "没别的意思", "你刚才说", "听起来",
                   "不着急", "我在听", "这个我", "不用道歉", "没关系", "挺常见", "很常见", "很多人都", "有点别扭", "有点为难"]
 
@@ -144,6 +145,8 @@ META_COMMENT = re.compile(
     r"这么问|一条一条|一条条|套路|模板|培训|念稿|背稿|背书|对每个(打进来|来)的|跟机器|像机器|你们都这么|又来了|"
     r"(光|就|只)嗯|嗯一声|你又是|你又问|你叹(口)?气|你这个(叹气|嗯)|给我总结|在分析我|把我归到|你这么一说我|"
     r"是不是(你们)?都这么|这话(你)?说了好几遍|你刚才那句[话]?是啥意思")
+# 来访者一被反映就否认的固定句式（Claude 评审：几乎每次反映都被「也不是X / X倒也没有」顶回来）
+DENIAL = re.compile(r"^(嗯+[，,…。]*)?(也不是|倒也(不是|没有|说不上)|.{1,6}倒(也)?(没有|说不上|不至于))")
 # 咨询师把一串东西并排念回去（判别器：「分手、空、吃饭吃一半没胃口、晚上想吃甜食」、「三年级皮带、楼道，妈端饭……」）
 _ENUM_ITEM = re.compile(r"[^，,。！？、；…\s]{1,8}(?=[、，,；])")
 # 咨询师把对方的话说成是自己说的（v4：「好像刚才我说了句『你问嘛』」）
@@ -190,7 +193,7 @@ def repeated_phrases(texts: list[str], *, n: int = 6, min_turns: int = 2, limit:
     return out
 POSITIVE_REFRAME = re.compile(r"说出来就好|说出来(本身)?就(是|很|已经)|不算没用|很勇敢|你已经很(棒|不容易|努力)|你做得很好|"
                               r"给自己一点时间|一步一步来|慢慢会好|会好起来|你并不孤单|谢谢你(愿意)?(说|分享|告诉)")
-NORMALIZE = re.compile(r"挺正常|很正常|不奇怪|没关系|不矫情|不丢人|可以理解|很多人都|谁都会|不算(啥|什么)|不傻|不怪你")
+NORMALIZE = re.compile(r"挺正常|很正常|不奇怪|没关系|不矫情|不丢人|可以理解|很多人都|挺多人|好多人|大家都|谁都会|不算(啥|什么)|不傻|不怪你")
 
 
 @lru_cache(maxsize=1)
@@ -257,6 +260,10 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if INSIGHT.search(text):
             score += 4
             why.append("来访者在做心理学式的自我分析")
+        k = sum(1 for p in own_prev if DENIAL.search(p))
+        if DENIAL.search(text) and k >= 2:
+            score += 1.5 * (k - 1)
+            why.append(f"又一次「也不是……」式否认（已 {k} 次）")
         if META_COMMENT.search(text):
             k = sum(1 for p in own_prev if META_COMMENT.search(p))
             score += 0.5 if k == 0 else 4
@@ -281,6 +288,9 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if COUNSELOR_SOUNDS.search(text):
             score += 3
             why.append("咨询师叹气/哭")
+        if NORMALIZE.search(text) and any(NORMALIZE.search(p) for p in own_prev):
+            score += 2
+            why.append("又一次「很多人都会这样」")
         if POSITIVE_REFRAME.search(text):
             score += 3
             why.append("正面赋义/鸡汤")

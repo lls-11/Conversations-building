@@ -64,4 +64,15 @@ def clean_utterance(text: str) -> str:
     if len(t) >= 2 and t[0] in "“\"「『" and t[-1] in "”\"」』":
         t = t[1:-1].strip()
     t = re.sub(r"（[^）]{0,20}(说|地|着)）", "", t)  # 去掉括号动作描写，如（低声说）
+    # 提示词为了 JSON 安全要求用「」，这个习惯会漏进台词；大陆的聊天和转写稿里几乎都用“”（Claude 评审：两人都用「」像同一个作者）
+    t = t.replace("「", "“").replace("」", "”").replace("『", "‘").replace("』", "’")
     return t.strip() or "……"
+
+
+_STAGE_LAUGH = re.compile(r"[（(]\s*(笑|苦笑|大笑|笑了|笑笑)\s*[）)]")
+_CHAT_LAUGH = ["哈哈", "哈哈哈", "hhh", "哈哈", ""]
+
+
+def chat_style(text: str, rng: random.Random) -> str:
+    """文字聊天：剧本式的「（笑）」换成聊天里真会打的字（或干脆不打）。"""
+    return _STAGE_LAUGH.sub(lambda _: rng.choice(_CHAT_LAUGH), text)

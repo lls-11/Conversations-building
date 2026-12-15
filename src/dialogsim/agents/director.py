@@ -67,6 +67,7 @@ class Director:
         self.wants_end_streak = 0
         self.main_concern_raised = False
         self.nudges = 0
+        self.screen_prompted = False
         styles = dict(CLOSING_STYLES)
         if sk.modality in ("face_to_face", "video") and sk.scenario != "crisis_hotline":
             styles.pop("来访者先走")       # 面谈里来访者起身就走很少见
@@ -165,6 +166,10 @@ class Director:
         notes = []
         if last is not None and last.speaker == "client" and (last.meta.get("silence_sec") or 0) >= 12:
             notes.append(f"对方有好一会儿（大约 {last.meta['silence_sec']} 秒）没出声。真实情况下你可能会轻声确认对方还在不在，也可能继续等。")
+        if self._needs_risk_screen(risk, last):
+            notes.append("对方说了不少低落的情况。按你的水平，找个合适的时机问一下低落到什么程度、有没有过不想活或者伤害自己的念头"
+                         "（问之前先接住对方刚说的话；可以问得不太顺）。")
+            self.log.append(f"client_turn {self.client_turns}: 提示风险筛查")
         if self.counselor_closing and self.cfg.get("counselor"):
             notes.append("收尾提示：" + self.cfg["counselor"])
         if self.counselor_closing and self.closing_style in CLOSING_NOTES:
@@ -177,6 +182,25 @@ class Director:
             if missing:
                 notes.append("挂电话之前，按培训要求你还没问到：" + "；".join(missing) + "。按你的水平自然地问（新手可能问得生硬一点）。")
         return "\n".join(notes)
+
+    def _needs_risk_screen(self, risk: dict | None, last: Turn | None) -> bool:
+        """普通咨询里来访者显出明显低落而风险还没问过：多数咨询师会筛查一下（子 agent 试跑：整场 9 项全是"未评估"）。
+        只提示一次，且按概率——真实咨询师也有漏问的。"""
+        if self.sk.scenario == "crisis_hotline" or self.closing or self.screen_prompted or last is None or last.speaker != "client":
+            return False
+        if str((risk or {}).get("ideation", "未评估")) not in ("未评估", ""):
+            return False
+        st = last.meta.get("state") or {}
+
+        def num(k):
+            try:
+                return float(st.get(k) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        if not (num("hopelessness") >= 5 or num("ideation") >= 2) or self._progress(self.client_turns) < 0.3:
+            return False
+        self.screen_prompted = True
+        return self.rng.random() < 0.75
 
     def advance_time(self, turn: Turn, modality: str) -> None:
         n = len(turn.text)

@@ -30,6 +30,26 @@ _INVITES = re.compile(r"你问(嘛|吧|呗|啊)|你想(知道|问|听)(啥|什�
 EARLY_TURNS = 6           # 咨询师前几轮算"开头"：以了解情况为主
 
 
+# 直接问咨询师本人的问题（「你也这样过吗」「你多大了」）：真实咨询师几乎总会先回应，哪怕只是一句"有过"或"这个不太方便说"
+_PERSONAL_Q = re.compile(r"你(也|自己|本人|以前|多大|几岁|结婚|有没有|是不是也|会不会|做这个|干这行|为什么做)")
+
+
+def _weighted_sample(rng: random.Random, items: list[dict], k: int) -> list[dict]:
+    pool, out = list(items), []
+    for _ in range(k):
+        if not pool:
+            break
+        tot = sum(float(e["prob"]) for e in pool)
+        r, acc = rng.random() * tot, 0.0
+        for e in pool:
+            acc += float(e["prob"])
+            if r < acc:
+                out.append(e)
+                pool.remove(e)
+                break
+    return out
+
+
 def _is_question(text: str) -> bool:
     return bool(_QUESTION_END.search(text.strip())) or "？" in text[-12:]
 
@@ -47,30 +67,40 @@ class CounselorAgent:
         self.labels, self.modality, self.scenario = labels, modality, scenario
         self.notes: list[str] = []
         self.risk = {k: "未评估" for k in RISK_ITEMS}
+        # 真实新手的失误是有"个人特点"的：反复犯同一两类，而不是每种典型错误各来一次（Claude 评审：失误像布置好的）
+        errs = [e for e in profile.errors if float(e.get("prob", 0)) > 0]
+        k = min(len(errs), 1 if rng.random() < 0.5 else 2)
+        self.signature_errors = _weighted_sample(rng, errs, k)
         m = MODALITY_NAME.get(modality, "")
         self.scene_short = f"接听心理危机热线（{m}）" if scenario == "crisis_hotline" else f"进行第 {session_index} 次咨询（{m}）"
 
     def snapshot(self) -> dict:
-        return {"notes": list(self.notes), "risk": dict(self.risk)}
+        return {"notes": list(self.notes), "risk": dict(self.risk),
+                "signature_errors": [e.get("name") for e in self.signature_errors]}
 
     def restore(self, snap: dict) -> None:
         self.notes, self.risk = list(snap["notes"]), dict(snap["risk"])
+        names = snap.get("signature_errors")
+        if names:
+            self.signature_errors = [e for e in self.prof.errors if e.get("name") in names] or self.signature_errors
 
     def _sample_error(self, n_own: int) -> dict | None:
         """先决定这一轮犯不犯错（总概率有上限），再按各失误的权重挑一个。开场两轮不注入。"""
         errs = [e for e in self.prof.errors if float(e.get("prob", 0)) > 0]
+        sig = self.signature_errors or errs
         if not errs or n_own < 2:
             return None
         total = sum(float(e["prob"]) for e in errs)
         rate = float(getattr(self.prof, "error_rate", None) or min(total, DEFAULT_ERROR_RATE))
         if self.rng.random() >= rate:
             return None
-        r, acc = self.rng.random() * total, 0.0
-        for e in errs:
+        sig_total = sum(float(e["prob"]) for e in sig)
+        r, acc = self.rng.random() * sig_total, 0.0
+        for e in sig:
             acc += float(e["prob"])
             if r < acc:
                 return e
-        return errs[-1]
+        return sig[-1]
 
     def step(self, turns: list[Turn], summary: str, director_note: str, scene: str, *, closing: bool = False) -> tuple[str, dict]:
         mine_turns = [t for t in turns if t.speaker == "counselor"]
@@ -88,7 +118,7 @@ class CounselorAgent:
         if mine and not closing:
             history = [t.meta.get("move") or "" for t in mine_turns]
             prev_meta = [t.meta.get("move") for t in mine_turns[-6:]]
-            if must_answer:
+            if must_answer or (client_asked and _PERSONAL_Q.search(last_client) and self.rng.random() < 0.95):
                 move = "回答对方的问题"
             elif "没有回复" in director_note:   # 文字聊天里对方好几分钟没回：先确认对方，而不是接着做抽到的事
                 move = "等对方回复"

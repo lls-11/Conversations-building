@@ -102,6 +102,41 @@ def compare_runs(pool, dirs_a: list[str | Path], dirs_b: list[str | Path], save_
             "A": summ([a for a, _ in pairs]), "B": summ([b for _, b in pairs]), "cases": results}
 
 
+def rejudge_runs(pool, dirs: list[str | Path], save_to: str | Path | None = None) -> list[dict]:
+    """用当前配置里的 judge（可以是另一家模型、或智能体）给已有输出重新打分。不改动原输出。
+
+    用途：生成器和判别器换了之后，旧版本的分数不可比；用同一个判别器把各版本重新判一遍。
+    给了 save_to 时每判完一个就写一次，再次运行会跳过已经判过的。
+    """
+    from .critique import dialogue_stats, load_ref, run_judge, stats_flags, summarize_for_judge
+
+    ref = load_ref()
+    prog = Path(f"{save_to}.progress.jsonl") if save_to else None
+    out: list[dict] = []
+    if prog and prog.exists():
+        out = [json.loads(x) for x in prog.read_text(encoding="utf-8").splitlines() if x.strip()]
+    have = {(r["dir"], r["id"]) for r in out}
+    for d in dirs:
+        p = Path(d) / "dialogues.jsonl"
+        if not p.exists():
+            continue
+        for rec in _load_jsonl([p]):
+            if (str(d), rec["id"]) in have:
+                continue
+            turns = _turns(rec)
+            st = dialogue_stats(turns)
+            sflags = stats_flags(st, ref, rec["modality"])
+            j = run_judge(pool, render_record(rec), len(turns), rec["case"]["skeleton"]["scenario_label"],
+                          MODALITY_LABEL.get(rec["modality"], rec["modality"]), summarize_for_judge(st, sflags, ref))
+            row = {"dir": str(d), "id": rec["id"], "turns": len(turns), "p_synthetic": j["p_synthetic"], "verdict": j["verdict"],
+                   "original_p": rec["quality"].get("p_synthetic"), "overall": j["overall"], "flags": j["flags"]}
+            out.append(row)
+            if prog:
+                with prog.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return out
+
+
 def flag_tally(dirs: list[str | Path]) -> dict:
     """各版本里判别器指出的破绽类别统计（每个案例每类只计一次）。"""
     from .critique.stats import load_tells

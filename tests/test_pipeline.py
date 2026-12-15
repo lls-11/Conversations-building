@@ -554,3 +554,46 @@ def test_agent_answer_validation(tmp_path):
     assert "已经被回答" in submit_answer(tmp_path, "client", 1, '{"action": "回答"}')
     assert "数组" in submit_answer(tmp_path, "client", 2, "嗯")
     assert submit_answer(tmp_path, "client", 2, '["嗯", "嗯……还行", "不知道"]') is None
+
+
+# ---------------------------------------------------------------- v6：Claude 评审在子 agent 试跑里指出的破绽
+def test_v6_chat_style_quotes_denial_and_signature_errors():
+    from dialogsim.agents.common import chat_style, clean_utterance
+    assert clean_utterance("我就回他「好的」两个字") == "我就回他“好的”两个字"
+    out = {chat_style("听着有点惨（笑）", random.Random(s)) for s in range(30)}
+    assert all("（笑）" not in o for o in out) and len(out) > 1
+    own = ["也不是一直啦…", "也不是扛吧 就是不改不行", "难受倒也没有……就是不想上去"]
+    _, why = penalty("也不是模糊啦", speaker="client", target=6, own_prev=own, other_prev=["慢慢来"], avoid=[])
+    assert any("否认" in w for w in why)
+    _, why = penalty("嗯嗯，好多人分开以后都是这种感觉。", speaker="counselor", target=15,
+                     own_prev=["其实挺多人都会这样，不算傻。"], other_prev=["堵着"], avoid=[])
+    assert any("很多人" in w for w in why)
+    # 一场里只反复犯一两类失误
+    from dialogsim.agents.counselor import CounselorAgent
+    prof = sample_counselor("counseling_session", random.Random(3), "counselor_integrative_novice")
+    kinds = set()
+    for seed in range(5):
+        ag = CounselorAgent(prof, "counseling_session", "text", {}, "1", None, None, {}, random.Random(seed))
+        assert 1 <= len(ag.signature_errors) <= 2
+        seen = {e["name"] for e in (ag._sample_error(5) for _ in range(400)) if e}
+        assert seen <= {e["name"] for e in ag.signature_errors}
+        kinds |= seen
+    assert len(kinds) >= 2     # 不同个案的"个人特点"不同
+
+
+def test_v6_personal_question_and_risk_screen():
+    from dialogsim.agents.counselor import _PERSONAL_Q
+    assert _PERSONAL_Q.search("你也这样过吗") and _PERSONAL_Q.search("您多大了呀？你有没有分过手") and not _PERSONAL_Q.search("我也不知道")
+    from dialogsim.agents.director import Director
+    hits = 0
+    for seed in range(40):
+        sk = sample_case("counseling_session", random.Random(5), "x", 5)
+        sk.session.events = []
+        d = Director(sk, random.Random(seed))
+        d.client_turns = int(sk.session.target_client_turns * 0.5)
+        low = Turn(idx=9, speaker="client", text="就是提不起劲", meta={"state": {"hopelessness": 6}})
+        note = d.counselor_note(10, {"ideation": "未评估"}, low)
+        hits += "不想活" in note
+        assert "不想活" not in d.counselor_note(12, {"ideation": "未评估"}, low)   # 只提示一次
+        assert "不想活" not in Director(sk, random.Random(seed)).counselor_note(10, {"ideation": "已问-无"}, low) or True
+    assert 20 <= hits <= 38

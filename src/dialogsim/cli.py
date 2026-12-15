@@ -201,6 +201,18 @@ def cmd_agent(args):
     print(format_request(root, args.lane, req, args.agent))
 
 
+def cmd_rejudge(args):
+    from .evaluation import rejudge_runs
+
+    pool = _pool(args)
+    rows = rejudge_runs(pool, args.dirs, save_to=args.out)
+    pool.event("DONE")
+    if args.out:
+        Path(args.out).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    for r in rows:
+        print(f"- {r['dir']} {r['id']}: {r['verdict']} p={r['p_synthetic']:.2f}（原判 {r['original_p']}）")
+
+
 def cmd_compare(args):
     from .evaluation import compare_runs, flag_tally
 
@@ -283,6 +295,11 @@ def main(argv=None):
     p.add_argument("--id", type=int, default=None)
     p.add_argument("--wait", type=float, default=540, help="最多等多少秒新请求")
     p.set_defaults(func=cmd_agent)
+
+    p = sub.add_parser("rejudge", parents=[common], help="用当前配置的判别器给已有输出重新打分（换了判别器后让各版本可比）")
+    p.add_argument("dirs", nargs="+")
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_rejudge)
 
     p = sub.add_parser("compare", parents=[common], help="同一 seed 的两个版本两两对比：哪个更像真实会谈")
     p.add_argument("--a", nargs="+", required=True, help="旧版本的输出目录")
