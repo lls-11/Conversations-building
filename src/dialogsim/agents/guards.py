@@ -139,6 +139,55 @@ def message_count(rng, target: int, speaker: str = "client") -> int:
 # 每句话生成多个候选，按下面的扣分挑破绽最少的那个。挑选发生在下一句生成之前，所以不会像事后修订那样让后文接不上。
 INSIGHT = re.compile(r"意识到|原来我|我发现我|我才明白|我明白了|才发现|可能是因为我?小时候|跟.{0,10}有关系?|所以我才|一直以来我|"
                      r"这就是为什么|模式|根源|内在|原生家庭|童年|创伤|安全感|被看见|边界感")
+# 来访者点评咨询师的说话方式：偶尔一次很真实；v4 四个案例里都出现、202 里连着 7 轮，像作者借来访者之口"自证真实"
+META_COMMENT = re.compile(
+    r"这么问|一条一条|一条条|套路|模板|培训|念稿|背稿|背书|对每个(打进来|来)的|跟机器|像机器|你们都这么|又来了|"
+    r"(光|就|只)嗯|嗯一声|你又是|你又问|你叹(口)?气|你这个(叹气|嗯)|给我总结|在分析我|把我归到|你这么一说我|"
+    r"是不是(你们)?都这么|这话(你)?说了好几遍|你刚才那句[话]?是啥意思")
+# 咨询师把一串东西并排念回去（判别器：「分手、空、吃饭吃一半没胃口、晚上想吃甜食」、「三年级皮带、楼道，妈端饭……」）
+_ENUM_ITEM = re.compile(r"[^，,。！？、；…\s]{1,8}(?=[、，,；])")
+# 咨询师把对方的话说成是自己说的（v4：「好像刚才我说了句『你问嘛』」）
+_SELF_QUOTE = re.compile(r"我(刚才|刚刚|前面|之前)?(说了?句?|讲了?句?|问了?句?)[「“\"『]([^」”\"』]{2,20})[」”\"』]")
+COUNSELOR_SOUNDS = re.compile(r"\[(叹气|哭|抽泣|苦笑|冷笑)\]")
+
+
+def enumeration_items(text: str) -> int:
+    """一句话里并排列了几项短东西。用「、」连的直接算，用逗号隔开的短片段连着三个以上也算。"""
+    if text.count("、") >= 2:
+        return text.count("、") + 1
+    runs, best = 0, 0
+    for part in re.split(r"[，,；]", text):
+        p = part.strip(" 嗯…")
+        if 1 <= len(p) <= 7:
+            runs += 1
+            best = max(best, runs)
+        else:
+            runs = 0
+    return best
+
+
+def misattributed_quote(text: str, own_prev: list[str], other_prev: list[str]) -> str | None:
+    for m in _SELF_QUOTE.finditer(text):
+        q = _norm(m.group(3))
+        if q and q not in _norm("".join(own_prev)) and q in _norm("".join(other_prev)):
+            return m.group(3)
+    return None
+
+
+def repeated_phrases(texts: list[str], *, n: int = 6, min_turns: int = 2, limit: int = 4) -> list[str]:
+    """在自己好几轮里原样出现过的 n 字短语（「不晓得从哪儿起头」说了四遍）。去掉互相重叠的，只留代表。"""
+    seen: Counter = Counter()
+    for t in texts:
+        s = _norm(t)
+        seen.update({s[i:i + n] for i in range(len(s) - n + 1)})
+    out: list[str] = []
+    for g, c in sorted(seen.items(), key=lambda x: (-x[1], x[0])):   # 排序确定，不受哈希顺序影响
+        if c < min_turns or len(out) >= limit:
+            break
+        if any(len(set(g) & set(o)) >= n - 2 for o in out):
+            continue
+        out.append(g)
+    return out
 POSITIVE_REFRAME = re.compile(r"说出来就好|说出来(本身)?就(是|很|已经)|不算没用|很勇敢|你已经很(棒|不容易|努力)|你做得很好|"
                               r"给自己一点时间|一步一步来|慢慢会好|会好起来|你并不孤单|谢谢你(愿意)?(说|分享|告诉)")
 NORMALIZE = re.compile(r"挺正常|很正常|不奇怪|没关系|不矫情|不丢人|可以理解|很多人都|谁都会|不算(啥|什么)|不傻|不怪你")
@@ -181,13 +230,24 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if w in text:
             score += 2
             why.append(f"用了已超量的「{w}」")
-    if any(overlap(text, p) >= 0.7 for p in own_prev[-12:] if len(p) > 6):
+    if len(_norm(text)) > 6 and any(overlap(text, p) >= 0.7 for p in own_prev if len(p) > 6):
         score += 3
         why.append("和自己前面的话几乎一样")
-    prev_clauses = {c for p in own_prev for c in _CLAUSE_SPLIT.split(_PUNCT_KEEP.sub("", p)) if len(c) >= 8}
-    rep = [c for c in _CLAUSE_SPLIT.split(_PUNCT_KEEP.sub("", text)) if len(c) >= 8 and c in prev_clauses]
+    # 原样重复自己说过的 7 字以上片段（「不收费、不记名」三轮同文复读）。只看整段文字，不受顿号切分影响
+    s = _norm(text)
+    prev = _norm("".join(own_prev))
+    rep, i = [], 0
+    while i + 7 <= len(s):
+        if s[i:i + 7] in prev:
+            j = i + 7
+            while j < len(s) and s[i:j + 1] in prev:
+                j += 1
+            rep.append(s[i:j])
+            i = j
+        else:
+            i += 1
     if rep:
-        score += 2 * len(rep)
+        score += 2 * min(len(rep), 3)
         why.append(f"原样重复了自己说过的「{rep[0]}」")
     hits = sum(1 for p in _tell_patterns()[speaker] if p.search(text))
     if hits:
@@ -197,6 +257,10 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if INSIGHT.search(text):
             score += 4
             why.append("来访者在做心理学式的自我分析")
+        if META_COMMENT.search(text):
+            k = sum(1 for p in own_prev if META_COMMENT.search(p))
+            score += 0.5 if k == 0 else 4
+            why.append("点评咨询师的说话方式" + ("（又一次）" if k else ""))
     else:
         bad = unsupported_quotes(text, other_prev)
         if bad:
@@ -206,6 +270,17 @@ def penalty(text: str, *, speaker: str, target: int, own_prev: list[str], other_
         if len(_norm(text)) > 10 and overlap(text, last_other) >= 0.75:
             score += 3
             why.append("整句照搬对方刚说的话")
+        k = enumeration_items(text)
+        if k >= 3:
+            score += 1.5 * (k - 2)
+            why.append(f"并排罗列了 {k} 项")
+        mis = misattributed_quote(text, own_prev, other_prev)
+        if mis:
+            score += 6
+            why.append(f"把对方说的「{mis}」安成了自己说的")
+        if COUNSELOR_SOUNDS.search(text):
+            score += 3
+            why.append("咨询师叹气/哭")
         if POSITIVE_REFRAME.search(text):
             score += 3
             why.append("正面赋义/鸡汤")

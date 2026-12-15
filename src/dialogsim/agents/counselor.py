@@ -9,7 +9,8 @@ from ..prompts import render
 from ..rag import KnowledgeBase
 from ..schema import CounselorProfile, Turn
 from .common import MODALITY_NAME, clean_utterance, format_turns, length_hint, modality_rules, sample_length
-from .guards import COUNSELOR_TICS, choose, clamp_minimal, message_count, overused, penalty, unsupported_quotes
+from .guards import (COUNSELOR_SOUNDS, COUNSELOR_TICS, META_COMMENT, choose, clamp_minimal, message_count, overused, penalty,
+                     repeated_phrases, unsupported_quotes)
 from .moves import COUNSELOR_MOVES, DEFAULT_MOVES, is_question_move, move_desc, sample_counselor_move
 
 RISK_ITEMS = ["ideation", "plan", "means", "timeline", "prior_attempts", "substance", "current_safety", "protective", "supports"]
@@ -21,6 +22,12 @@ _QUESTION_END = re.compile(r"[？?]\s*$|[吗呢][。！]?\s*$")
 
 
 _ASKS = re.compile(r"[？?]|会不会|是不是|能不能|有没有|要不要|可不可以|吗[，。！…\s]|嘛[，。！…\s]|匿不匿名|留不留|录不录")
+
+
+# 来访者把话语权推给咨询师（「你问嘛」「不晓得从哪儿说起」）：真实咨询师会接过来问，而不是复读对方
+_INVITES = re.compile(r"你问(嘛|吧|呗|啊)|你想(知道|问|听)(啥|什么|哪)|你问啥我|不(晓得|知道)从哪|从哪(儿|里)?(说|讲|开始|起头)|"
+                      r"不(知道|晓得)(该)?(说|讲)(啥|什么)")
+EARLY_TURNS = 6           # 咨询师前几轮算"开头"：以了解情况为主
 
 
 def _is_question(text: str) -> bool:
@@ -77,10 +84,20 @@ class CounselorAgent:
 
         # 1) 本轮做法：代码按画像分布抽（开场、收尾时不抽，交给导演的提示）
         move = None
+        last_is_client = bool(turns) and turns[-1].speaker == "client"
         if mine and not closing:
             history = [t.meta.get("move") or "" for t in mine_turns]
-            move = ("回答对方的问题" if must_answer else
-                    sample_counselor_move(self.rng, self.prof.moves or DEFAULT_MOVES.get(self.prof.id), history, client_asked))
+            prev_meta = [t.meta.get("move") for t in mine_turns[-6:]]
+            if must_answer:
+                move = "回答对方的问题"
+            elif last_is_client and META_COMMENT.search(last_client) and "回应对方的不满" not in prev_meta:
+                move = "回应对方的不满"
+            elif last_is_client and _INVITES.search(last_client) and "接过话头" not in prev_meta[-2:]:
+                move = "接过话头"
+            else:
+                move = sample_counselor_move(self.rng, self.prof.moves or DEFAULT_MOVES.get(self.prof.id), history, client_asked,
+                                             client_minimal=last_is_client and len(turns[-1].text.strip()) <= 5,
+                                             early=len(mine) < EARLY_TURNS)
         err = self._sample_error(len(mine)) if move not in ("最小鼓励", "沉默等待", "复述") else None
         error_block = (f"\n## 本轮你会出现的失误（这是你目前的水平使然，自然地发生，不要刻意表演）\n{err['name']}：{err['desc']}\n"
                        if err else "")
@@ -114,9 +131,11 @@ class CounselorAgent:
             target = sample_length(self.rng, plan.get("length", "短"), tl.get("median", 20), tl.get("sigma", 0.8))
             if move:   # 抽到的不是"短做法"（嗯、复述、沉默），就不能被压成一个「嗯」
                 target = max(target, 6)
-        no_question = bool(move) and not overridden and not is_question_move(move) and move != "回答对方的问题"
+        no_question = bool(move) and not overridden and not is_question_move(move) and \
+            move not in ("回答对方的问题", "接过话头", "回应对方的不满")
 
-        avoid = list(dict.fromkeys(overused(mine, COUNSELOR_TICS) + overused(mine, list(self.prof.catchphrases), ratio=0.45)))
+        avoid = list(dict.fromkeys(overused(mine, COUNSELOR_TICS) + overused(mine, list(self.prof.catchphrases), ratio=0.45)
+                                   + repeated_phrases(mine)))
         extra = []
         if avoid:
             extra.append(f"这些说法你今天已经说了很多遍了，这一轮不要再用：{'、'.join(avoid)}")
@@ -143,6 +162,7 @@ class CounselorAgent:
         text, scored = choose(cands, lambda c: penalty(c, speaker="counselor", target=target, own_prev=mine,
                                                          other_prev=client_said, avoid=avoid, no_question=no_question))
         text = drop_unsupported(text, client_said)
+        text = COUNSELOR_SOUNDS.sub("", text).strip() or "嗯。"   # 咨询师不对来访者叹气（v4 202：「[叹气]…」）
         meta = {"plan": plan, "move": final_move, "sampled_move": move, "overridden": overridden, "target_len": target,
                 "injected_error": err["name"] if err else None, "risk_checklist": dict(self.risk), "avoided": avoid,
                 "candidates": scored if len(scored) > 1 else None}

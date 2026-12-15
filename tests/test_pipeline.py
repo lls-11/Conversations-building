@@ -303,7 +303,7 @@ def test_counselor_moves_follow_distribution_and_constraints():
     assert all(sample_counselor_move(rng, w, ["最小鼓励", "最小鼓励"], False) == "开放式提问" for _ in range(50))
     # 最近三轮已有两次提问，提问类降权
     picks = Counter(sample_counselor_move(rng, w, ["开放式提问", "最小鼓励", "开放式提问"], False) for _ in range(2000))
-    assert picks["最小鼓励"] > 2.5 * picks["开放式提问"]
+    assert picks["最小鼓励"] > 1.8 * picks["开放式提问"]   # 0.5×0.65 vs 0.5×0.3
     # 对方刚问了问题，多数先回答
     asked = Counter(sample_counselor_move(rng, w, [], True) for _ in range(2000))
     assert asked["回答对方的问题"] / 2000 > 0.65
@@ -356,3 +356,70 @@ def test_text_double_texting_and_timestamps(tmp_path, pool, kb):
     assert t == sorted(t)
     gaps = [b - a for a, b in zip(t, t[1:])]
     assert max(gaps) > 3 * (sum(gaps) / len(gaps))     # 有长尾：偶尔很久才回
+
+
+# ---------------------------------------------------------------- v5: v4 四个案例里反复出现的破绽
+from dialogsim.agents.guards import enumeration_items, misattributed_quote, repeated_phrases  # noqa: E402
+from dialogsim.agents.moves import sample_uptake as _su  # noqa: E402
+
+
+def test_v5_counselor_penalties():
+    # 逐项罗列
+    assert enumeration_items("分手、空、吃饭吃一半没胃口、晚上想吃甜食") >= 4
+    assert enumeration_items("三年级皮带，楼道，妈端饭，后来脸一沉") >= 3
+    assert enumeration_items("你说那三个月里，最难受的是她那句话") < 3
+    s_list, why = penalty("听起来，分手、空、没胃口、想吃甜食，都凑一块了", speaker="counselor", target=20,
+                          own_prev=[], other_prev=["分手了，心里空，没胃口，想吃甜食"], avoid=[])
+    assert any("罗列" in w for w in why)
+    # 把对方的话安到自己头上
+    assert misattributed_quote("好像刚才我说了句“你问嘛”，你接不下去", ["嗯，你好"], ["行，你问嘛"]) == "你问嘛"
+    assert misattributed_quote("我刚才说“不着急”", ["不着急……"], ["嗯"]) is None
+    # 跨很多轮的同文复读也要扣（v4 102：[15][45][47]「不收费、不记名」）
+    own = ["这电话不收费、不记名，想说啥说啥"] + ["嗯"] * 15
+    _, why = penalty("24小时都有人接的，不收费、不记名，想说啥说啥", speaker="counselor", target=20, own_prev=own,
+                     other_prev=["买包子去了"], avoid=[])
+    assert any("重复" in w for w in why)
+    # 咨询师叹气
+    _, why = penalty("[叹气]…", speaker="counselor", target=3, own_prev=[], other_prev=["嗯"], avoid=[])
+    assert any("叹气" in w for w in why)
+
+
+def test_v5_client_meta_comment_and_repeats():
+    own = ["我就是真不晓得从哪儿起头。", "嗯", "你光嗯一声是啥子意思嘛"]
+    s1, why = penalty("你又是「然后呢」……我刚才那句你听见没得", speaker="client", target=20, own_prev=own,
+                      other_prev=["然后呢。"], avoid=[])
+    assert any("又一次" in w for w in why)
+    ph = repeated_phrases(["我就是真不晓得从哪儿起头。", "不是，我就是不晓得从哪儿起头"])
+    assert any("从哪儿" in p for p in ph)
+    # 咨询师只嗯了一声：来访者几乎不会"不认同"（否则就是「你光嗯一声是啥意思」）
+    rng = random.Random(1)
+    ups = Counter(_su(rng, ["防御带刺"], {"trust": 3}, "最小鼓励", "嗯") for _ in range(3000))
+    ups_interp = Counter(_su(rng, ["防御带刺"], {"trust": 3}, "情感反映", "听起来你很生气") for _ in range(3000))
+    assert ups["不认同"] * 3 < ups_interp["不认同"]
+
+
+def test_v5_counselor_takes_lead_and_early_phase():
+    rng = random.Random(0)
+    w = {"最小鼓励": .3, "复述": .2, "开放式提问": .2, "解释": .2, "简短总结": .1}
+    early = Counter(sample_counselor_move(rng, w, [], False, early=True) for _ in range(3000))
+    late = Counter(sample_counselor_move(rng, w, [], False, early=False) for _ in range(3000))
+    assert early["解释"] == 0 and early["简短总结"] == 0
+    assert early["开放式提问"] > late["开放式提问"] * 1.5
+    from dialogsim.agents.counselor import _INVITES
+    assert _INVITES.search("行，你问嘛。") and _INVITES.search("我就是真不晓得从哪儿起头")
+    assert not _INVITES.search("我妈问我吃没吃饭")
+
+
+def test_v5_client_led_closing_waits_for_client():
+    from dialogsim.agents.director import Director
+    sk = sample_case("counseling_session", random.Random(5), "x", 5)
+    sk.session.ending_type = "来访者提前想结束"
+    sk.session.events = []
+    d = Director(sk, random.Random(0))
+    d.client_turns = 20
+    d._start_closing(2, "进入收尾（来访者提前想结束）")
+    assert d.closing and not d.counselor_closing           # 咨询师这时还不知道
+    assert "收尾提示" not in d.counselor_note(10, {}, None)
+    assert "提前结束" in d.client_note()                      # 来访者先说
+    d.after_client({"plan": {}})
+    assert d.counselor_closing and "收尾提示" in d.counselor_note(12, {}, None)

@@ -43,6 +43,8 @@ CLOSING_NOTES = {
 CLOSING_EVENTS = {"门把手式披露", "表面同意实则拒绝", "收回刚说的话", "前后说法矛盾"}
 DOUBLE_TEXT_STYLES = {"话多细节泛滥": 2.0, "情绪激动难以平复": 1.8, "绕圈跑题": 1.4, "寡言挤牙膏": 0.4}
 EARLY_ENDINGS = {"来电者突然挂断", "来电者敷衍或拒绝继续", "来访者提前想结束"}
+# 由来访者先提出结束的结尾：进入收尾后先让来访者说出来，咨询师下一轮才知道（v4 202：咨询师先说了「今天就先到这儿」）
+CLIENT_LEADS_CLOSE = {"来访者提前想结束", "来电者敷衍或拒绝继续"}
 SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；热线没有
 MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
 CRISIS_MUST_ASK = {"prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
@@ -60,6 +62,7 @@ class Director:
         self.elapsed = 0.0
         self.closing = False
         self.closing_left = 0
+        self.await_client_close = False   # 收尾已开始，但还在等来访者先把"想结束"说出口
         self.defer_close_until: int | None = None
         self.wants_end_streak = 0
         self.main_concern_raised = False
@@ -118,7 +121,7 @@ class Director:
         base = f"已经进行了大约 {m} 分钟" if m else "刚刚开始"
         if self.session_sec:
             base += f"（这次会谈一共 {self.session_sec // 60} 分钟）"
-        if side == "counselor" and self.closing:
+        if side == "counselor" and self.counselor_closing:
             base += "（你正在收尾）"
         return base
 
@@ -162,11 +165,14 @@ class Director:
         notes = []
         if last is not None and last.speaker == "client" and (last.meta.get("silence_sec") or 0) >= 12:
             notes.append(f"对方有好一会儿（大约 {last.meta['silence_sec']} 秒）没出声。真实情况下你可能会轻声确认对方还在不在，也可能继续等。")
-        if self.closing and self.cfg.get("counselor"):
+        if self.counselor_closing and self.cfg.get("counselor"):
             notes.append("收尾提示：" + self.cfg["counselor"])
-        if self.closing and self.closing_style in CLOSING_NOTES:
+        if self.counselor_closing and self.closing_style in CLOSING_NOTES:
             notes.append(CLOSING_NOTES[self.closing_style])
-        if self.closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
+        if self.counselor_closing and self.closing_left == 1:
+            notes.append("这是你这次的最后一句话：简短道别" + ("（如果约了下次，带一句时间）" if self.sk.scenario != "crisis_hotline"
+                                                       else "（可以说一句随时可以再打来）") + "，不要只回一个「嗯」。")
+        if self.counselor_closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
             missing = [q for k, q in CRISIS_MUST_ASK.items() if str(risk.get(k, "未评估")) in ("未评估", "")]
             if missing:
                 notes.append("挂电话之前，按培训要求你还没问到：" + "；".join(missing) + "。按你的水平自然地问（新手可能问得生硬一点）。")
@@ -212,6 +218,7 @@ class Director:
                 self.closing, self.closing_left = True, left
                 if self.closing_style == "来访者先走" and self.abrupt_at is None:
                     self.closing_left = 99
+                self.await_client_close = self.ending in CLIENT_LEADS_CLOSE and why != "咨询师开始收尾"
                 self.log.append(f"client_turn {self.client_turns}: {why}（{self.closing_style}）")
                 return
             first, rest = fits[0], [e for e in pending if e is not fits[0]]
@@ -225,11 +232,19 @@ class Director:
         self.closing, self.closing_left = True, left
         if self.closing_style == "来访者先走" and self.abrupt_at is None:
             self.closing_left = 99          # 由来访者那一轮结束，不让咨询师的收尾倒计时抢先
+        self.await_client_close = self.ending in CLIENT_LEADS_CLOSE and why != "咨询师开始收尾"
         self.log.append(f"client_turn {self.client_turns}: {why}（{self.closing_style}）")
+
+    @property
+    def counselor_closing(self) -> bool:
+        """咨询师这一侧是否已经知道在收尾。"""
+        return self.closing and not self.await_client_close
 
     def after_client(self, meta: dict) -> bool:
         """返回 True 表示会谈到此结束。"""
         self.client_turns += 1
+        if self.await_client_close:
+            self.await_client_close = False   # 来访者这一轮已经拿到了"想结束"的提示
         plan = meta.get("plan", {})
         if plan.get("main_concern_raised"):
             self.main_concern_raised = True
@@ -263,7 +278,7 @@ class Director:
         if (meta.get("plan", {}).get("close_now") and not self.closing and self.defer_close_until is None
                 and self.client_turns >= 6 and (self.client_turns >= self.target * 0.5 or time_ok)):
             self._start_closing(self.rng.randint(1, 2), "咨询师开始收尾")
-        if self.closing:
+        if self.counselor_closing:
             self.closing_left -= 1
             if self.closing_left <= 0:
                 self.ended_by = "closed"

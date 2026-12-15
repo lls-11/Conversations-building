@@ -63,7 +63,8 @@ def cmd_run(args):
     pool, kb = _pool(args), KnowledgeBase()
     cfg = RunConfig(scenario=args.scenario, counselor_profile=args.counselor, persona_critic=not args.no_critic,
                     max_rounds=max(args.rounds, 2 if args.polish else 0), accept_p=args.accept_p,
-                    fidelity=not args.no_fidelity, revise=args.polish, max_rollbacks=1 if args.polish else 0)
+                    fidelity=not args.no_fidelity, revise=args.polish, max_rollbacks=1 if args.polish else 0,
+                    personas_from=args.personas)
     out = Path(args.out) if args.out else ROOT / "output" / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "run_config.json").write_text(json.dumps({**cfg.__dict__, "n": args.n, "seed": args.seed, "mock": args.mock},
@@ -188,6 +189,7 @@ def main(argv=None):
     p.add_argument("--accept-p", type=float, default=0.35)
     p.add_argument("--no-critic", action="store_true")
     p.add_argument("--no-fidelity", action="store_true")
+    p.add_argument("--personas", help="复用某次运行输出目录里的来访者画像（同 seed 对比用）")
     p.add_argument("--out", default=None)
     p.set_defaults(func=cmd_run)
 

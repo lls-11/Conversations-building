@@ -14,7 +14,7 @@ from ..prompts import render
 from ..rag import KnowledgeBase
 from ..schema import Persona, Turn
 from .common import MODALITY_NAME, clean_utterance, format_turns, length_hint, modality_rules, sample_length
-from .guards import CLIENT_TICS, choose, clamp_minimal, message_count, overused, penalty
+from .guards import CLIENT_TICS, META_COMMENT, choose, clamp_minimal, message_count, overused, penalty, repeated_phrases
 from .moves import sample_uptake, uptake_desc
 
 ACTIONS = ["回答", "部分回答", "含糊带过", "回避", "转移话题", "淡化", "讲述", "情绪宣泄", "极简回应", "沉默", "反问",
@@ -132,6 +132,7 @@ class ClientAgent:
         if plan["action"] in ("沉默", "极简回应") or uptake == "敷衍":
             target = self.rng.randint(1, 4)
         elif (plan["action"] in SHRINKABLE and not plan["reveal_fact_ids"] and turns
+              and not (last is not None and last.speaker == "counselor" and len(last.text.strip()) <= 5)   # 不要嗯来嗯去
               and self.rng.random() < min(0.5, 2.5 * float(ref.get("minimal_ratio", 0.15)))):
             # 真实来访者大量"嗯""对""不知道"；LLM 几乎从不主动这样回，所以按参照比例强制一部分
             target = self.rng.randint(1, 4)
@@ -152,8 +153,12 @@ class ClientAgent:
                 exemplars = "真实来访者在类似时刻的说话方式（只学语气和说法，不要照抄内容）：\n" + lines
 
         mine = [t.text for t in turns if t.speaker == "client"]
-        avoid = overused(mine, CLIENT_TICS + list((self.p.idiolect or {}).get("catchphrases") or []))
+        avoid = list(dict.fromkeys(overused(mine, CLIENT_TICS + list((self.p.idiolect or {}).get("catchphrases") or []))
+                                   + repeated_phrases(mine)))
         avoid_block = (f"这些说法你今天已经说了很多遍了，这一轮不要再用：{'、'.join(avoid)}" if avoid else "")
+        if sum(1 for m in mine if META_COMMENT.search(m)) >= 1:
+            avoid_block += ("\n你已经说过一次对方说话方式的问题了（嗯一声、叹气、怎么问之类）。这一轮不要再评论对方怎么说话，"
+                            "说你自己的事或者对方说的内容。")
         n_msgs = message_count(self.rng, target) if sk.modality == "text" else None
         messages = render(
             "client_speak", name=sk.demographics.pseudonym, basics=self.basics, scene_short=self.scene_short,

@@ -46,7 +46,8 @@ class RunConfig:
     accept_p: float = 0.35            # 判别器认为"合成概率"低于此值即接受
     fidelity: bool = True
     summary_every: int = 16
-    n_candidates: int = 2             # 每句话生成几个候选，按确定性扣分挑一个
+    n_candidates: int = 3             # 每句话生成几个候选，按确定性扣分挑一个
+    personas_from: str | None = None  # 复用某次运行的来访者画像（同 seed 对比时只改变对话生成这一环）
 
 
 # ------------------------------------------------------------------ simulation
@@ -121,7 +122,7 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
             note = "\n".join(x for x in (director.counselor_note(len(turns), couns.risk, turns[-1] if turns else None),
                                           couns_note, corr) if x)
             couns_note = ""
-            text, meta = couns.step(turns, summary, note, director.scene("counselor"), closing=director.closing)
+            text, meta = couns.step(turns, summary, note, director.scene("counselor"), closing=director.counselor_closing)
             meta.update(director_note=note, snap=couns.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="counselor", text=text, meta=meta)
             director.advance_time(t, sk.modality)
@@ -218,13 +219,26 @@ def _correction_from(flags: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------ case runner
+def _reuse_persona(src: str | None, case_id: str, sk) -> Persona | None:
+    """读取之前运行保存的画像。骨架用这次重新抽样的（存档里的事件已被标记为发生过）。"""
+    if not src:
+        return None
+    f = Path(src) / "personas" / f"{case_id}.json"
+    if not f.exists():
+        logging.getLogger(__name__).warning("没有找到可复用的画像 %s，重新生成", f)
+        return None
+    p = Persona.model_validate_json(f.read_text(encoding="utf-8"))
+    p.skeleton = sk
+    return p
+
+
 def run_case(case_id: str, seed: int, pool: LLMPool, kb: KnowledgeBase, out_dir: Path, cfg: RunConfig) -> dict:
     t0 = time.time()
     rng = random.Random(seed)
     ref = load_ref()
     sk = sample_case(cfg.scenario, rng, case_id, seed)
     prof = sample_counselor(cfg.scenario, rng, cfg.counselor_profile)
-    persona = build_persona(sk, pool, kb, critic=cfg.persona_critic)
+    persona = _reuse_persona(cfg.personas_from, case_id, sk) or build_persona(sk, pool, kb, critic=cfg.persona_critic)
 
     turns, director = simulate(persona, prof, pool, kb, ref, rng, cfg)
     ended_by, rounds, rollbacks = director.ended_by, [], 0
