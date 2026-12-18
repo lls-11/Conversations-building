@@ -89,6 +89,8 @@ def sample_counselor_move(rng: random.Random, weights: dict[str, float] | None, 
     for k in w:
         if COUNSELOR_MOVES.get(k, {}).get("short"):
             w[k] *= SHORT_SCALE
+    if not early and "提供信息" in w:
+        w["提供信息"] *= 0.25   # 对方没问也不是开头，凭空"说明一个事实"很突兀（子 agent 试跑：只能现编会谈剩余时间、朋友圈机制）
     if early:   # 刚开始：真实咨询师/接线员先要了解情况，主要在问；不会一上来就复读、解释、面质
         for k, f in EARLY_BOOST.items():
             if k in w:

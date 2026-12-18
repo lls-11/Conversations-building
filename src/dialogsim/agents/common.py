@@ -27,8 +27,12 @@ def sample_length(rng: random.Random, category: str, median: float, sigma: float
     draw = max(1, round(math.exp(math.log(max(1.0, median * verbosity)) + rng.gauss(0, sigma))))
     if category == "极短":
         return rng.randint(1, 5)
-    if category not in LENGTH_BOUNDS or rng.random() < p_override:
+    if category not in LENGTH_BOUNDS:
         return int(min(draw, 500))
+    if rng.random() < p_override:
+        # 不看类别、直接取参照分布，保住长尾；但不偏离规划太远（子 agent 试跑：规划「短」，说话要 116 字，只能硬凑）
+        lo, hi = LENGTH_BOUNDS[category]
+        return int(min(max(draw, max(1, lo // 2)), hi * 2, 500))
     lo, hi = LENGTH_BOUNDS[category]
     return int(min(max(draw, lo), int(hi * 1.3)))
 
@@ -64,11 +68,14 @@ def clean_utterance(text: str) -> str:
     if len(t) >= 2 and t[0] in "“\"「『" and t[-1] in "”\"」』":
         t = t[1:-1].strip()
     t = re.sub(r"（[^）]{0,20}(说|地|着)）", "", t)  # 去掉括号动作描写，如（低声说）
+    t = _STAGE_DIR.sub("", t)                           # （自嘲）（叹气）（停顿）之类
     # 提示词为了 JSON 安全要求用「」，这个习惯会漏进台词；大陆的聊天和转写稿里几乎都用“”（Claude 评审：两人都用「」像同一个作者）
     t = t.replace("「", "“").replace("」", "”").replace("『", "‘").replace("』", "’")
     return t.strip() or "……"
 
 
+_STAGE_DIR = re.compile(r"[（(]\s*(自嘲|叹气|叹了口气|停顿|沉默|顿了顿|哽咽|抽泣|小声|低声|犹豫|无奈|尴尬|撇嘴|摇头|点头|耸肩|"
+                        r"沉默片刻|停了一下|吸鼻子|清嗓子)\s*[）)]")
 _STAGE_LAUGH = re.compile(r"[（(]\s*(笑|苦笑|大笑|笑了|笑笑)\s*[）)]")
 _CHAT_LAUGH = ["哈哈", "哈哈哈", "hhh", "哈哈", ""]
 

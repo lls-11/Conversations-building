@@ -70,8 +70,8 @@ def simulate(persona: Persona, prof: CounselorProfile, pool: LLMPool, kb: Knowle
     turns: list[Turn] = [t.model_copy(deep=True) for t in (prefix or [])]
     summary, summarized_upto = "", 0
 
-    if client.prior_facts and not turns:   # 不是第一次咨询：咨询师的笔记里有前几次谈过的内容
-        couns.notes = [f"前几次会谈里对方谈过：{f.content}" for f in client.prior_facts]
+    if client.prior_facts:   # 不是第一次咨询：咨询师的笔记里有前几次谈过的内容（断点续跑时也要有）
+        couns.prior_notes = [f"前几次会谈里对方谈过：{f.content}" for f in client.prior_facts]
     if turns:  # 从断点恢复
         director.resume_from(turns)
         last_c = next((t for t in reversed(turns) if t.speaker == "client"), None)
@@ -125,11 +125,15 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
                 continue
             if sk.modality == "text":
                 meta["pre_typo"] = text
-                text = apply_typos(chat_style(text, rng), typo_rate, rng)
+                # 错字是扎堆的（打得急、情绪上来时），不是每条均匀一个（Claude 评审：错字分布得太均匀）
+                burst = 0.0 if rng.random() < 0.5 else rng.expovariate(0.5)
+                text = apply_typos(chat_style(text, rng), typo_rate * burst, rng)
             meta.update(director_note=note, snap=client.snapshot())
             t = Turn(idx=len(turns) + 1, speaker="client", text=text, meta=meta)
             director.advance_time(t, sk.modality)
             turns.append(t)
+            if sk.modality != "text":
+                _interleave(turns, rng, sk.modality, couns)
             if director.after_client(meta, meta.get("pre_typo") or text):
                 break
             double = director.wants_double_text() and not double
@@ -148,6 +152,43 @@ def _simulate_loop(turns, client, couns, director, persona, pool, rng, cfg, corr
             if director.after_counselor(meta):
                 break
             speaker = "client"
+
+
+# 电话/面谈里咨询师的插话：不经过 LLM，只是把来访者的一段话拆开，中间插一声。
+# Claude 评审（子 agent 试跑和 v7）：接线员几乎没有单独的「嗯」（2–4%）；双方严格一来一回；沉默 34 秒接线员一声不吭。
+BACKCHANNEL = ["嗯", "嗯。", "嗯嗯", "嗯……", "对", "嗯，对", "哦", "嗯，你说", "嗯，然后呢"]
+CHECK_IN = {"phone": ["喂？", "喂，还在吗？", "……还在吗？", "嗯……我在，不着急。", "喂？听得到吗？", "我还在，你慢慢说。", "嗯？"],
+            "face": ["嗯……", "嗯……不着急。", "没关系，慢慢来。", "想到什么都可以说。", "……"]}
+BACKCHANNEL_P = {"phone": 0.35, "face_to_face": 0.2, "video": 0.25}
+_CUT = re.compile(r"[。！？!?]|…+")
+
+
+def _interleave(turns: list[Turn], rng: random.Random, modality: str, couns) -> None:
+    t = turns[-1]
+    text, sil = t.text, t.meta.get("silence_sec") or 0
+    m = re.match(r"^\[沉默[^\]]*\]\s*", text)
+    if m and sil >= 20 and len(text) - m.end() >= 2:
+        p1, p2 = text[:m.end()].strip(), text[m.end():].strip()
+        mid, move = rng.choice(CHECK_IN["phone" if modality == "phone" else "face"]), "等对方回复"
+    elif len(text) >= 50 and rng.random() < BACKCHANNEL_P.get(modality, 0):
+        cuts = [x.end() for x in _CUT.finditer(text) if 0.3 * len(text) <= x.end() <= 0.75 * len(text)
+                and len(text) - x.end() >= 8]
+        if not cuts:
+            return
+        i = rng.choice(cuts)
+        p1, p2 = text[:i].strip(), text[i:].strip()
+        mid, move = rng.choice(BACKCHANNEL), "最小鼓励"
+    else:
+        return
+    t0 = t.t_start or 0.0
+    first = t.model_copy(update={"text": p1})
+    t_mid = t0 + len(p1) / 4.0 + (sil if m else 0) + rng.uniform(0.3, 1.5)
+    k = Turn(idx=t.idx + 1, speaker="counselor", text=mid, t_start=round(t_mid, 1),
+             meta={"move": move, "sampled_move": move, "inserted": True, "snap": couns.snapshot()})
+    rest_meta = {key: t.meta[key] for key in ("state", "disclosed", "snap") if key in t.meta}
+    rest_meta["continuation_of"] = t.idx
+    second = Turn(idx=t.idx + 2, speaker="client", text=p2, t_start=round(t_mid + rng.uniform(0.5, 2), 1), meta=rest_meta)
+    turns[-1:] = [first, k, second]
 
 
 def _is_silence(text: str, meta: dict) -> bool:

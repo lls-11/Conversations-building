@@ -690,3 +690,58 @@ def test_v7_closing_goodbye_and_late_risk():
         note = d.counselor_note(41, {"ideation": "有", "prior_attempts": "未评估", "current_safety": "未评估",
                                      "protective": "未评估"}, Turn(idx=40, speaker="client", text="嗯", meta={}))
         assert note.count("没问到") <= 1 and "；" not in note.split("没问到")[-1].split("。")[0]
+
+
+def test_v8_client_leaves_only_after_getting_the_note():
+    from dialogsim.agents.director import Director
+    sk = sample_case("counseling_session", random.Random(4), "c", 4)
+    sk.session.events = []
+    d = Director(sk, random.Random(0))
+    d.abrupt_at, d.closing_style = None, "来访者先走"
+    d.client_turns = d.target   # 到点，进入收尾
+    assert not d.after_client({}, "那就随便说个") and d.closing   # 旧版：收尾一开始就以 client_left 结束
+    assert "马上走" in d.client_note()
+    assert d.after_client({}, "啊我室友叫我，先这样") and d.ended_by == "client_left"
+
+
+def test_v8_stage_directions_protocol_and_lengths(kb):
+    from dialogsim.agents.common import clean_utterance, sample_length, LENGTH_BOUNDS
+    assert clean_utterance("（自嘲）反正我也就这样了") == "反正我也就这样了"
+    assert "（叹气）" not in clean_utterance("嗯（叹气）就这样吧")
+    counsel = kb.protocol_context("今天想聊什么 上次的作业", scenario="counseling_session")
+    assert "热线" not in counsel and ("会谈" in counsel or "咨询" in counsel)
+    assert "热线" in kb.protocol_context("你好", scenario="crisis_hotline") or "开场" in kb.protocol_context("你好", scenario="crisis_hotline")
+    rng = random.Random(0)
+    for _ in range(500):
+        assert sample_length(rng, "短", 30, 0.95) <= LENGTH_BOUNDS["短"][1] * 2
+
+
+def test_v8_phone_backchannel_and_silence_check_in():
+    from dialogsim.pipeline import _interleave
+    from dialogsim.agents.guards import META_COMMENT
+    from dialogsim.agents.director import RISK_TALK
+
+    class _C:
+        def snapshot(self):
+            return {"notes": [], "risk": {}}
+    long = "我爸就问我图什么。我也不晓得图什么，反正每天就这么过。下午去图书馆坐着，刷手机，坐到天黑再回来，回来也没人说话。"
+    inserted = 0
+    for s in range(40):
+        turns = [Turn(idx=1, speaker="counselor", text="你好"),
+                 Turn(idx=2, speaker="client", text=long, t_start=3.0, meta={"plan": {"action": "讲述"}, "state": {"trust": 4}})]
+        _interleave(turns, random.Random(s), "phone", _C())
+        if len(turns) == 4:
+            inserted += 1
+            a, k, b = turns[1:]
+            assert k.speaker == "counselor" and k.meta["inserted"] and len(k.text) <= 6
+            assert a.text + b.text == long and [t.idx for t in turns] == [1, 2, 3, 4]
+            assert b.meta["continuation_of"] == 2 and "plan" not in b.meta
+    assert 6 <= inserted <= 24
+    turns = [Turn(idx=1, speaker="counselor", text="你好"),
+             Turn(idx=2, speaker="client", text="[沉默] 说不上来。", t_start=3.0, meta={"silence_sec": 34})]
+    _interleave(turns, random.Random(0), "phone", _C())
+    assert [t.speaker for t in turns] == ["counselor", "client", "counselor", "client"] and turns[1].text == "[沉默]"
+    # 来电者点评接线员的新说法；收尾时"以前也有过一阵"算风险信号
+    for t in ("我晓得你在干什么", "你怎么一下跳到我住哪去了", "你还是不放心嘛"):
+        assert META_COMMENT.search(t), t
+    assert RISK_TALK.search("没做过什么。去年前年也有过一阵，都过来了")

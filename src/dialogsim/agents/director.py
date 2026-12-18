@@ -50,10 +50,11 @@ SESSION_MINUTES = {"counseling_session": 50}     # 有固定时长的会谈；�
 MAIN_CONCERN_BY = {"crisis_hotline": 8, "counseling_session": 5}   # 到第几个来访者话轮还没碰主诉，就推一把
 # 收尾阶段来访者冒出来的风险信号：不能照常挂掉（Claude 评审：结尾才说「以前也这样想过好几次」，接线员没接就道别）
 RISK_TALK = re.compile(r"不想活|活着没(意思|劲)|想死|死了算|自杀|结束(自己|生命|这一切)|跳下去|轻生|药.{0,4}(攒|存)|(攒|存).{0,4}药|"
-                       r"不想(再)?醒|伤害自己|割|撑不下去|也想过|想过好几次|又冒出来")
+                       r"不想(再)?醒|伤害自己|割|撑不下去|也想过|想过好几次|又冒出来|也有过(那么)?一阵|以前也有过|那阵子也")
 FINAL_GOODBYE_P = {"phone": 0.9, "face_to_face": 0.85, "video": 0.85, "text": 0.7}
 
-CRISIS_MUST_ASK = {"prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
+CRISIS_MUST_ASK = {"plan": "有没有想过具体怎么做、到了哪一步（只问有没有、到什么程度，不问细节）",
+                   "prior_attempts": "以前有没有试过（伤害自己）", "current_safety": "今晚/接下来这几个小时怎么过、身边有没有人",
                    "protective": "有什么让他还撑着的人或事"}
 
 
@@ -71,6 +72,7 @@ class Director:
         self.await_client_close = False   # 收尾已开始，但还在等来访者先把"想结束"说出口
         self.final_goodbye = False        # 咨询师已道别，等来访者回最后一句
         self.risk_followup = False        # 收尾时冒出了风险信号，收尾已延长
+        self.leave_note_given = False     # 「来访者先走」：来访者已经拿到"有事要走"的提示
         self.defer_close_until: int | None = None
         self.wants_end_streak = 0
         self.main_concern_raised = False
@@ -102,7 +104,7 @@ class Director:
         return "client" if self.sk.modality == "text" else "counselor"
 
     def resume_from(self, turns: list[Turn]) -> None:
-        self.client_turns = sum(1 for t in turns if t.speaker == "client")
+        self.client_turns = sum(1 for t in turns if t.speaker == "client" and "continuation_of" not in t.meta)
         self.elapsed = turns[-1].t_start + 5 if turns else 0.0
         self.main_concern_raised = any((t.meta.get("plan") or {}).get("main_concern_raised") for t in turns
                                        if t.speaker == "client")
@@ -163,6 +165,7 @@ class Director:
             notes.append("对方已经在道别了。你回最后一句：很短（「好，谢谢啊」「嗯，拜拜」「好」之类），不要再开新话题、不要再总结。")
         elif self.closing and self.closing_style == "来访者先走":
             notes.append("你这边突然有事得马上走（有人叫你、要上班、要睡了、手机快没电），匆匆说一句就结束，话可能没说完。")
+            self.leave_note_given = True
             self.log.append(f"client_turn {n}: 来访者先走")
         elif self.closing and self.cfg.get("client"):
             notes.append(self.cfg["client"])
@@ -193,7 +196,7 @@ class Director:
         if self.counselor_closing and self.sk.scenario == "crisis_hotline" and risk and "有" in str(risk.get("ideation", "")):
             missing = [q for k, q in CRISIS_MUST_ASK.items() if str(risk.get(k, "未评估")) in ("未评估", "")]
             # 一次只提一项、而且不是每轮都提：一口气补齐就成了念清单（Claude 评审：「那下一个问题啊」）
-            if missing and self.rng.random() < 0.6:
+            if missing and self.closing_left != 1 and self.rng.random() < 0.6:   # 最后一句只道别，不再塞问题
                 notes.append("挂电话之前，按培训要求还有一件你没问到：" + missing[0] + "。找个缝隙自然地问一句，"
                              "不要说「下一个问题」「还有一个问题」这种念表格的话；没机会问就算了。")
         return "\n".join(notes)
@@ -318,7 +321,7 @@ class Director:
                     self._start_closing(self.rng.randint(2, 4), f"进入收尾（{self.ending}）")
                 elif self.session_sec and self.elapsed >= self.session_sec - 5 * 60:
                     self._start_closing(self.rng.randint(1, 3), "时间到，进入收尾")
-        if self.closing and self.closing_style == "来访者先走" and any("来访者先走" in x for x in self.log):
+        if self.closing and self.closing_style == "来访者先走" and self.leave_note_given:
             self.ended_by = "client_left"
             return True
         if self.client_turns >= int(self.target * 1.5):

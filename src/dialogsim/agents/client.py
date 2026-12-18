@@ -6,6 +6,7 @@ speak：只看外行语言的自我叙事、语言指纹、访谈语气样本和
 from __future__ import annotations
 
 import json
+import re
 import random
 
 from ..llm import LLMPool
@@ -125,6 +126,13 @@ class ClientAgent:
             uptake = sample_uptake(self.rng, sk.conversational_styles, self.state, last.meta.get("sampled_move"), last.text)
             if "理解偏" in director_note:
                 uptake = "听岔"
+        # 导演这一轮交代了事（事件、主诉、收尾……）：不能再抽到"敷衍"、被压成几个字（子 agent 试跑：要问对方私事，却被要求敷衍 + 极短）
+        double = "你刚发完上一条" in director_note
+        has_task = bool(re.sub(r"你刚发完上一条[^\n]*", "", director_note).strip())
+        if has_task and uptake == "敷衍":
+            uptake = "只接一半"
+        if "对方已经在道别了" in director_note:
+            uptake = "直接接"
         uptake_block = f"{uptake}：{uptake_desc(uptake)}" if uptake else "（这一轮不是在接对方的话）"
 
         plan = self.pool.chat_json("client_plan", render(
@@ -143,12 +151,18 @@ class ClientAgent:
                                sk.verbosity)
         if plan["action"] in ("沉默", "极简回应") or uptake == "敷衍":
             target = self.rng.randint(1, 4)
-        elif (plan["action"] in SHRINKABLE and not plan["reveal_fact_ids"] and turns
+        elif (plan["action"] in SHRINKABLE and not plan["reveal_fact_ids"] and turns and not has_task
               and not (last is not None and last.speaker == "counselor" and len(last.text.strip()) <= 5)   # 不要嗯来嗯去
               and self.rng.random() < min(0.5, 2.5 * float(ref.get("minimal_ratio", 0.15)))):
             # 真实来访者大量"嗯""对""不知道"；LLM 几乎从不主动这样回，所以按参照比例强制一部分
             target = self.rng.randint(1, 4)
             plan["forced_minimal"] = True
+        if double:
+            target = min(target, 15)   # 连发的第二条：提示里写的是"很短"
+        content_notes = plan.get("content_notes", "")
+        if target <= 4 and plan.get("length") not in ("极短",):
+            # 计划写的是"中"，说出口只有几个字：告诉说话那一步怎么取舍（子 agent 试跑：计划内容塞不进几个字）
+            content_notes = "这一轮你只回几个字。下面这些多半说不出口，最多带出最开头的一点：" + content_notes
 
         facts = {f.id: f for f in self.p.facts}
         reveal_block = ""
@@ -177,13 +191,14 @@ class ClientAgent:
             idiolect=idiolect_text(self.p), self_narrative=self.p.self_narrative, voice_sample=voice_sample(self.p),
             never_says="、".join(self.p.never_says) or "（无）", recent=format_turns(turns, self.labels, 8),
             perception=plan.get("perception", ""), affect=plan["state"].get("affect", ""), action=plan["action"],
-            content_notes=plan.get("content_notes", ""), reveal_block=reveal_block, length_hint=length_hint(target),
+            content_notes=content_notes, reveal_block=reveal_block, length_hint=length_hint(target),
             modality_rules=modality_rules(sk.modality, "client", self.p.idiolect, n_msgs), exemplars=exemplars,
             own_history=own_history(turns, "client"), avoid_block=avoid_block, uptake_block=uptake_block)
 
         # 2) 多个候选，按确定性扣分挑一个
         others = [t.text for t in turns if t.speaker == "counselor"]
-        cands = [clamp_minimal(clean_utterance(self.pool.chat("client_speak", messages, task="client.speak")), target)
+        # 来访者的截断放宽：「就那样……你呢，分过吗」被截成「就那样…」，导演要求的那句问话就丢了
+        cands = [clamp_minimal(clean_utterance(self.pool.chat("client_speak", messages, task="client.speak")), target, slack=8)
                  for _ in range(max(1, self.n_candidates))]
         text, scored = choose(cands, lambda c: penalty(c, speaker="client", target=target, own_prev=mine,
                                                          other_prev=others, avoid=avoid))

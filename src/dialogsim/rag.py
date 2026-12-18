@@ -125,13 +125,20 @@ class KnowledgeBase:
     def theory_context(self, query: str, k: int = 6) -> str:
         return "\n\n".join(f"【{c.title}】\n{c.text}" for c in self.search(query, k=k, kind="theory"))
 
-    def protocol_context(self, query: str, k: int = 2, fallback_chars: int = 1500) -> str:
-        """机构流程：先检索相关小节；检索不到（例如开场时没有上下文）就给流程文件的开头部分。"""
-        hits = self.search(query, k=k, kind="protocol") if query.strip() else []
+    def protocol_context(self, query: str, k: int = 2, fallback_chars: int = 1500, scenario: str | None = None) -> str:
+        """机构流程：先检索相关小节；检索不到（例如开场时没有上下文）就给流程文件的开头部分。
+
+        按场景只看对应的流程文件（文件名含「热线」的给危机热线，含「咨询」的给普通咨询）：
+        子 agent 试跑里，第 3 次咨询会谈检索到的是危机热线的开场白和危机处置。"""
+        mark = {"crisis_hotline": "热线", "counseling_session": "咨询"}.get(scenario or "")
+
+        def ok(c):
+            return c.kind == "protocol" and (not mark or mark in c.source)
+        hits = [c for c in self.search(query, k=k * 4, kind="protocol") if ok(c)][:k] if query.strip() else []
         if hits:
             return "\n\n".join(c.text for c in hits)
-        allp = [c.text for c in self.chunks if c.kind == "protocol"]
-        return "\n\n".join(allp)[:fallback_chars] if allp else "（无机构流程文件）"
+        allp = [c.text for c in self.chunks if ok(c)]
+        return "\n\n".join(allp)[:fallback_chars] if allp else "（本机构没有提供这类服务的流程文件，按一般的专业伦理和你受过的训练来）"
 
     def exemplar_lines(self, query: str, speaker: str, k: int = 4) -> str:
         hits = self.search(query, k=k, kind="exemplar", speaker=speaker)

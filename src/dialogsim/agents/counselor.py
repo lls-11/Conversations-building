@@ -29,7 +29,14 @@ _CLAUSE_END = re.compile(r"(?<=[。！!？?…\n])")
 # 来访者把话语权推给咨询师（「你问嘛」「不晓得从哪儿说起」）：真实咨询师会接过来问，而不是复读对方
 _INVITES = re.compile(r"你问(嘛|吧|呗|啊)|你想(知道|问|听)(啥|什么|哪)|你问啥我|不(晓得|知道)从哪|从哪(儿|里)?(说|讲|开始|起头)|"
                       r"不(知道|晓得)(该)?(说|讲)(啥|什么)")
-EARLY_TURNS = 6           # 咨询师前几轮算"开头"：以了解情况为主
+EARLY_TURNS = 6
+# 这几种失误本身就是"问"：落在不许提问的做法上就和「这一轮不要提问」打架（子 agent 试跑反馈），只在提问的轮次发生
+QUESTION_ERRORS = {"封闭式问题连发", "问为什么", "问题堆叠", "程序化评估"}
+# 各做法的合理长度（字）：开放式提问不会有 145 字，「简短总结」也连不起两件事只用 6 个字
+MOVE_LEN = {"开放式提问": (6, 40), "封闭式提问": (4, 25), "澄清": (4, 30), "简短总结": (12, 60), "内容简述": (8, 50),
+            "情感反映": (6, 45), "聚焦当下": (6, 40), "提供信息": (10, 70), "解释": (10, 70), "回答对方的问题": (4, 60)}
+# 「漏掉间接自杀线索」要有线索可漏：对方最近没说过这类话，这个失误就不发生（子 agent 试跑：开头两分钟就被派了这个失误）
+_INDIRECT_CUE = re.compile(r"累了|没意思|图什么|清静|解脱|不如|算了|撑不|没用|多余|消失|不醒|走了|拖累|活着|死|结束|想不开|熬")           # 咨询师前几轮算"开头"：以了解情况为主
 
 
 # 直接问咨询师本人的问题（「你也这样过吗」「你多大了」）：真实咨询师几乎总会先回应，哪怕只是一句"有过"或"这个不太方便说"
@@ -76,6 +83,7 @@ class CounselorAgent:
         self.n_candidates = n_candidates
         self.labels, self.modality, self.scenario = labels, modality, scenario
         self.notes: list[str] = []
+        self.prior_notes: list[str] = []   # 前几次会谈的背景：固定显示，不随滚动笔记被挤掉（子 agent 试跑：30 轮后就看不到了）
         self.risk = {k: "未评估" for k in RISK_ITEMS}
         # 真实新手的失误是有"个人特点"的：反复犯同一两类，而不是每种典型错误各来一次（Claude 评审：失误像布置好的）
         errs = [e for e in profile.errors if float(e.get("prob", 0)) > 0]
@@ -144,14 +152,19 @@ class CounselorAgent:
                                              client_minimal=last_is_client and len(turns[-1].text.strip()) <= 5,
                                              early=len(mine) < EARLY_TURNS)
         err = self._sample_error(len(mine)) if move not in ("最小鼓励", "沉默等待", "复述") else None
+        if err and err["name"] in QUESTION_ERRORS and move and not is_question_move(move):
+            err = None
+        recent_client = " ".join(t.text for t in turns[-4:] if t.speaker == "client")
+        if err and err["name"] == "漏掉间接自杀线索" and not _INDIRECT_CUE.search(recent_client):
+            err = None
         error_block = (f"\n## 本轮你会出现的失误（这是你目前的水平使然，自然地发生，不要刻意表演）\n{err['name']}：{err['desc']}\n"
                        if err else "")
         move_block = (f"{move}：{move_desc(move)}" if move else "（开场或收尾：按进度里的提示来）")
-        protocol = self.kb.protocol_context(last_client + " " + director_note, k=2)
+        protocol = self.kb.protocol_context(last_client + " " + director_note, k=2, scenario=self.scenario)
         habits = "\n".join(f"- {h}" for h in self.prof.habits)
         plan = self.pool.chat_json("counselor_plan", render(
             "counselor_plan", label=self.prof.label, scene_short=self.scene_short, school=self.prof.school, habits=habits,
-            protocol=protocol, notes="\n".join(self.notes[-15:]) or "（还没有）", risk_checklist=self.risk,
+            protocol=protocol, notes="\n".join(self.prior_notes + self.notes[-15:]) or "（还没有）", risk_checklist=self.risk,
             scene=scene + (f"\n{director_note}" if director_note else ""), summary=summary or "（刚开始）",
             recent=format_turns(turns, self.labels, 12), error_block=error_block, move_block=move_block), task="counselor.plan")
 
@@ -176,6 +189,11 @@ class CounselorAgent:
             target = sample_length(self.rng, plan.get("length", "短"), tl.get("median", 20), tl.get("sigma", 0.8))
             if move:   # 抽到的不是"短做法"（嗯、复述、沉默），就不能被压成一个「嗯」
                 target = max(target, 6)
+            else:      # 开场白、道别：不能被截成「你好」（子 agent 试跑：开场白三个候选都完整，记录里只剩「你好」）
+                target = max(target, 10)
+            if move in MOVE_LEN and not overridden and not (err and err["name"] == "话太多"):
+                lo, hi = MOVE_LEN[move]
+                target = min(max(target, lo), hi)
         no_question = bool(move) and not overridden and not is_question_move(move) and \
             move not in ("回答对方的问题", "接过话头", "回应对方的不满", "等对方回复")
 
